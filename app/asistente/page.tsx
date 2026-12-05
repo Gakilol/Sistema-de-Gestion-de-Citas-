@@ -31,10 +31,13 @@ import { formatTime12Hour } from '@/lib/time-utils';
 import { appointmentOverlapReasons } from '@/lib/appointments/overlap-reasons';
 import { useDictation } from '@/lib/ia/use-dictation';
 import { useSpeechSynthesis } from '@/lib/ia/use-speech-synthesis';
+import { AssistantHistoryDrawer } from './assistant-history-drawer';
 import type {
   AssistantReply,
   AppointmentWhatsAppLinks,
   ClientOption,
+  ConversationDetails,
+  ConversationTurn,
   DraftOperation,
   DraftView,
 } from '@/lib/ia/domain';
@@ -45,6 +48,22 @@ interface Message {
   spokenText?: string;
   viaVoice?: boolean;
   result?: AssistantReply;
+}
+
+function historyMessages(turns: ConversationTurn[]): Message[] {
+  return turns.flatMap(turn => [
+    ...(turn.entrada !== null ? [{ role: 'user' as const, text: turn.entrada, viaVoice: turn.viaVoz }] : []),
+    { role: 'assistant' as const, text: turn.respuesta },
+  ]);
+}
+
+async function fetchConversation(id: string, before?: number): Promise<ConversationDetails> {
+  const query = new URLSearchParams({ conversacionId: id });
+  if (before) query.set('antes', String(before));
+  const response = await authFetch(`/api/ia/historial?${query}`);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo abrir la conversación.');
+  return data;
 }
 
 const ORDINAL_COMMANDS = ['la primera', 'la segunda', 'la tercera', 'la cuarta', 'la quinta', 'la sexta'];
@@ -88,6 +107,9 @@ export default function AssistantPage() {
   const [voiceSessionActive, setVoiceSessionActive] = useState(false);
   const [messages, setMessages] = useState<Message[]>([welcome]);
   const [draft, setDraft] = useState<DraftView | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [olderTurns, setOlderTurns] = useState<number | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [highlightSummary, setHighlightSummary] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -101,6 +123,7 @@ export default function AssistantPage() {
   const [now, setNow] = useState(Date.now());
 
   const bottom = useRef<HTMLDivElement>(null);
+  const preserveHistoryScroll = useRef(false);
   const summarySectionRef = useRef<HTMLElement>(null);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -138,6 +161,10 @@ export default function AssistantPage() {
   }, [user]);
 
   useEffect(() => {
+    if (preserveHistoryScroll.current) {
+      preserveHistoryScroll.current = false;
+      return;
+    }
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [messages, busy]);
 
@@ -192,6 +219,9 @@ export default function AssistantPage() {
 
     const payloadBody: Record<string, unknown> = {
       mensaje: trimmed,
+      guardarHistorial: true,
+      viaVoz: turnUsedVoice,
+      ...(conversationId ? { conversacionId: conversationId } : {}),
       ...(draft ? { borradorId: draft.id, revision: draft.revision } : {}),
     };
     if (options?.overrideClient) {
@@ -210,6 +240,8 @@ export default function AssistantPage() {
       if (!response.ok) throw new Error(data.error || 'No se pudo procesar la consulta.');
       const result = data as AssistantReply;
       const replySpoken = result.spokenText || result.text;
+      if (result.conversacionId) setConversationId(result.conversacionId);
+      if (result.historialGuardado === false) setError('No se pudo guardar este mensaje en el historial.');
 
       setMessages(current => [
         ...current,
@@ -257,6 +289,7 @@ export default function AssistantPage() {
         body: JSON.stringify({
           borradorId: draft.id,
           revision: draft.revision,
+          ...(conversationId ? { conversacionId: conversationId } : {}),
           ...(draft.horaPasada ? { aceptarHoraPasada: true } : {}),
           ...(hasOverlap ? { motivoTraslape: selectedOverlapReason } : {}),
         }),
@@ -295,6 +328,7 @@ export default function AssistantPage() {
       }
 
       const confirmedOp: DraftOperation = data.operacion ?? currentOperation;
+      if (data.historialGuardado === false) setError('La cita se actualizó, pero el resultado no quedó guardado en el historial.');
       setCompletedAction({ operacion: confirmedOp, whatsapp: data.whatsapp ?? null });
       setDraft(null);
       setHighlightSummary(false);
@@ -334,6 +368,8 @@ export default function AssistantPage() {
     tts.stop();
     setMessages([welcome]);
     setDraft(null);
+    setConversationId(null);
+    setOlderTurns(null);
     setCompletedAction(null);
     setCopiedLink(null);
     setManualCopy(null);
@@ -346,7 +382,37 @@ export default function AssistantPage() {
     setError('');
   }
 
-  const disabled = busy || isLoading || loadingCatalog || Boolean(unavailable);
+  async function openConversation(id: string) {
+    setBusy(true);
+    try {
+      const detail = await fetchConversation(id);
+      newChat();
+      setConversationId(id);
+      setMessages(historyMessages(detail.turnos));
+      setDraft(detail.draft);
+      setOlderTurns(detail.anterior);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadOlderTurns() {
+    if (!conversationId || !olderTurns || loadingOlder || busy) return;
+    setLoadingOlder(true);
+    setError('');
+    try {
+      const detail = await fetchConversation(conversationId, olderTurns);
+      preserveHistoryScroll.current = true;
+      setMessages(current => [...historyMessages(detail.turnos), ...current]);
+      setOlderTurns(detail.anterior);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudieron cargar los mensajes anteriores.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  const disabled = busy || loadingOlder || isLoading || loadingCatalog || Boolean(unavailable);
   const expired = draft ? new Date(draft.expiresAt).getTime() <= now : false;
   const activeOp: DraftOperation = draft?.operacion ?? 'crear';
   const hasOverlap = activeOp === 'crear' && Boolean(draft?.traslapes?.length);
@@ -390,13 +456,15 @@ export default function AssistantPage() {
                   <span>{tts.speaking ? 'Detener voz' : tts.enabled ? 'Voz local activa' : 'Voz silenciada'}</span>
                 </button>
               ) : null}
+              <AssistantHistoryDrawer disabled={disabled} onSelect={openConversation} />
               <button
                 type="button"
                 onClick={newChat}
                 disabled={disabled}
+                aria-label="Nueva conversación"
                 className="flex h-10 items-center gap-2 rounded-xl border border-border px-3 text-sm font-medium disabled:opacity-50"
               >
-                <Plus className="size-4" /> Nueva conversación
+                <Plus className="size-4" /> <span className="sm:hidden">Nueva</span><span className="hidden sm:inline">Nueva conversación</span>
               </button>
             </div>
           </header>
@@ -438,6 +506,12 @@ export default function AssistantPage() {
                 </div>
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5" aria-live="polite" aria-relevant="additions">
+                  {olderTurns ? (
+                    <button type="button" disabled={disabled} onClick={() => void loadOlderTurns()}
+                      className="min-h-11 text-sm font-semibold text-primary disabled:opacity-60">
+                      {loadingOlder ? 'Cargando…' : 'Ver mensajes anteriores'}
+                    </button>
+                  ) : null}
                   {messages.map((message, index) => (
                     <div
                       key={index}

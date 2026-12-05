@@ -336,6 +336,48 @@ test('desde la agenda registra un traslape pasado y permite copiar cada enlace p
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test('recupera el historial después de recargar y continúa la misma conversación', async ({ page }) => {
+  const conversacionId = '55555555-5555-4555-8555-555555555555';
+  const turns: { id: number; entrada: string; respuesta: string; viaVoz: boolean }[] = [];
+  const incoming: { mensaje: string; conversacionId?: string; guardarHistorial?: boolean }[] = [];
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/auth/me') return route.fulfill({ json: { usuario: { ...employee, rol: 'ADMIN' } } });
+    if (url.pathname === '/api/ia/contexto') return route.fulfill({ json: { servicios: [service], empleados: [employee] } });
+    if (url.pathname === '/api/ia/chat') {
+      const sent = route.request().postDataJSON();
+      incoming.push(sent);
+      const respuesta = turns.length ? 'Para mañana hay dos horarios.' : 'Tu agenda de hoy está libre.';
+      turns.push({ id: turns.length + 1, entrada: sent.mensaje, respuesta, viaVoz: false });
+      return route.fulfill({ json: { text: respuesta, mode: 'local', conversacionId } });
+    }
+    if (url.pathname === '/api/ia/historial') {
+      return route.fulfill({ json: url.searchParams.has('conversacionId')
+        ? { turnos: turns, anterior: null, draft: null }
+        : { conversaciones: [{ id: conversacionId, titulo: 'Mi agenda de hoy', updatedAt: new Date().toISOString() }], anterior: null },
+      });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/asistente');
+  const message = page.getByRole('textbox', { name: 'Tu mensaje' });
+  const send = page.getByRole('button', { name: 'Enviar mensaje' });
+  await message.fill('Mi agenda de hoy');
+  await send.click();
+  await expect(page.getByText('Tu agenda de hoy está libre.')).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Historial' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /Mi agenda de hoy/ }).click();
+  await expect(page.getByText('Tu agenda de hoy está libre.')).toBeVisible();
+  await message.fill('Horarios disponibles mañana');
+  await send.click();
+  await expect(page.getByText('Para mañana hay dos horarios.')).toBeVisible();
+  expect(incoming).toEqual([
+    expect.objectContaining({ mensaje: 'Mi agenda de hoy', guardarHistorial: true }),
+    expect.objectContaining({ mensaje: 'Horarios disponibles mañana', conversacionId }),
+  ]);
+});
+
 test('maneja cliente ambiguo con aclaración mínima y recupera conflicto de horario al confirmar', async ({ page }) => {
   let confirmAttempts = 0;
 

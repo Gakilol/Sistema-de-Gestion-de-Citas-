@@ -24,6 +24,7 @@ model Empleado {
   citasCreadas                 Cita[]                 @relation("CreadorCita")
   clientesCreados              Cliente[]              @relation("ClienteCreador")
   borradoresIA                IaBorrador[]
+  conversacionesIA            IaConversacion[]
   descansos                    DescansoEmpleado[]
   bloqueos                     BloqueoHorario[]
   vacaciones                   VacacionesEmpleado[]
@@ -350,6 +351,7 @@ model IaBorrador {
   updatedAt DateTime @updatedAt
   usuario   Empleado @relation(fields: [userId], references: [id], onDelete: Cascade)
   cita      Cita?    @relation(fields: [citaId], references: [id], onDelete: SetNull)
+  conversaciones IaConversacion[]
 
   @@index([userId, estado, expiresAt])
 }
@@ -358,4 +360,31 @@ model IaLimite {
   clave   String   @id
   ventana DateTime
   cantidad Int
+}
+
+model IaConversacion {
+  id          String   @id @default(dbgenerated("gen_random_uuid()"))
+  userId      String
+  borradorId  String?
+  titulo      String
+  updatedAt   DateTime @updatedAt
+  usuario     Empleado @relation(fields: [userId], references: [id], onDelete: Cascade)
+  borrador    IaBorrador? @relation(fields: [borradorId], references: [id], onDelete: SetNull)
+  turnos      IaTurno[]
+
+  @@index([userId, updatedAt, id])
+  @@index([borradorId])
+}
+
+model IaTurno {
+  id             Int      @id @default(autoincrement())
+  conversacionId String
+  entrada        String?
+  respuesta      String
+  viaVoz         Boolean  @default(false)
+  evento         String?
+  conversacion   IaConversacion @relation(fields: [conversacionId], references: [id], onDelete: Cascade)
+
+  @@unique([conversacionId, evento])
+  @@index([conversacionId, id])
 }

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { ChatInputSchema } from '@/lib/ia/domain';
 import { requireAssistantUser, readAssistantBody, AssistantError, assistantErrorResponse } from '@/lib/ia/access';
 import { chat } from '@/lib/ia/service';
+import { recordAssistantTurn, requireConversation } from '@/lib/ia/history';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -14,8 +15,22 @@ export async function POST(request: NextRequest) {
     stage = 'input';
     const input = ChatInputSchema.safeParse(await readAssistantBody(request));
     if (!input.success) throw new AssistantError('La consulta no es válida o supera 1500 caracteres.');
+    if (input.data.conversacionId) {
+      stage = 'history_access';
+      await requireConversation(user, input.data.conversacionId, input.data.borradorId);
+    }
     stage = 'chat';
-    return Response.json(await chat(user, input.data), { headers: { 'Cache-Control': 'no-store' } });
+    const reply = await chat(user, input.data);
+    if (input.data.conversacionId || input.data.guardarHistorial) {
+      try {
+        const conversation = await recordAssistantTurn(user, input.data, reply);
+        reply.conversacionId = conversation.id;
+      } catch {
+        console.error('NovaCita assistant history write failed');
+        reply.historialGuardado = false;
+      }
+    }
+    return Response.json(reply, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof AssistantError) return assistantErrorResponse(error);
 

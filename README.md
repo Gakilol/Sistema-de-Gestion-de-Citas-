@@ -100,7 +100,7 @@ Variables solo del servidor: NOVACITA_IA_ENABLED=true, GEMINI_API_KEY y GEMINI_M
 
 Los borradores duran 15 minutos, pertenecen al usuario y tienen control de revisión. Decir «sí, confirma» por voz únicamente muestra y resalta el resumen pendiente. Toda creación, reprogramación o cancelación requiere pulsar el botón de confirmación en pantalla y pasar por `/api/ia/citas/confirmar` con bloqueo asesor y validaciones transaccionales compartidas. Al crear, se puede registrar una hora que ya pasó y guardar un traslape controlado con motivo. Si aparece un traslape o pasa la hora durante la confirmación, el resumen se actualiza antes de volver a confirmar. Tras registrar una cita con teléfono válido, el asistente ofrece por separado los enlaces de WhatsApp de cita creada y recordatorio.
 
-La migración 20261117090000_internal_assistant añade IaBorrador e IaLimite. Se aplica explícitamente con una conexión directa; nunca desde el build. Los límites distribuidos son 3 solicitudes/minuto y 30/día por usuario, y 5/minuto y 50/día globales (ventana diaria UTC); las cuotas propias del proveedor también pueden ser menores. Al agotarse o fallar Gemini se usa el intérprete local sin activar facturación ni cambiar de proveedor.
+La migración 20261117090000_internal_assistant añade IaBorrador e IaLimite y 20261205093000_assistant_history añade IaConversacion e IaTurno. Se aplican explícitamente con una conexión directa; nunca desde el build. Los límites distribuidos son 3 solicitudes/minuto y 30/día por usuario, y 5/minuto y 50/día globales (ventana diaria UTC); las cuotas propias del proveedor también pueden ser menores. Al agotarse o fallar Gemini se usa el intérprete local sin activar facturación ni cambiar de proveedor.
 
 ### Flujo de entrega acordado
 
@@ -108,6 +108,6 @@ La migración 20261117090000_internal_assistant añade IaBorrador e IaLimite. Se
 - Cada sesión con cambios termina con una Preview del último commit de desarrollo verificada en Vercel.
 - La conexión de Neon se mantiene en main del proyecto Citas, compartida con producción. Las citas confirmadas en Preview son reales.
 - Migraciones aditivas y compatibles; pruebas con dobles o una base local aislada, nunca fixtures ni seeds en la base compartida.
-- Las conversaciones solo viven en memoria del navegador. Borradores y auditoría operativa permanecen en la base; no se guarda la transcripción completa.
+- Historial del asistente: cada cuenta puede consultar y reabrir sus conversaciones guardadas en NovaCita. Se guardan los mensajes enviados, las respuestas y los resultados de confirmación, con mensajes sensibles omitidos. Los borradores se pueden retomar mientras sigan vigentes. El historial no se envía a Gemini y no se guarda audio.
 
 Verificación: npm test, npm run type-check, npm run lint y npm run build. Las pruebas del asistente están en tests/unit/assistant-*.test.ts; la prueba de interfaz con APIs simuladas está en tests/assistant.mock.spec.ts.

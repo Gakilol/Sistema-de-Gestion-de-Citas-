@@ -347,6 +347,16 @@ async function draftView(
   };
 }
 
+export async function restoreAssistantDraft(user: AssistantUser, id: string) {
+  const row = await prisma.iaBorrador.findFirst({
+    where: { id, userId: user.id, estado: 'BORRADOR', expiresAt: { gt: new Date() } },
+  });
+  if (!row) return null;
+  const payload = DraftPayloadSchema.safeParse(row.payload);
+  if (payload.success && user.rol === 'EMPLEADO' && payload.data.empleadoId && payload.data.empleadoId !== user.id) return null;
+  return payload.success ? draftView(row.id, row.revision, row.expiresAt, payload.data, user) : null;
+}
+
 async function persistDraft(
   user: AssistantUser,
   previous: { id: string; revision: number } | null,

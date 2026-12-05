@@ -154,6 +154,27 @@ export interface AssistantReply {
   profesionalesCandidatos?: EmployeeOption[];
   citasCandidatas?: AppointmentCandidate[];
   resumen?: Record<string, number>;
+  conversacionId?: string;
+  historialGuardado?: boolean;
+}
+
+export interface ConversationSummary {
+  id: string;
+  titulo: string;
+  updatedAt: string;
+}
+
+export interface ConversationTurn {
+  id: number;
+  entrada: string | null;
+  respuesta: string;
+  viaVoz: boolean;
+}
+
+export interface ConversationDetails {
+  turnos: ConversationTurn[];
+  anterior: number | null;
+  draft: DraftView | null;
 }
 
 export const ChatInputSchema = z.object({
@@ -162,6 +183,9 @@ export const ChatInputSchema = z.object({
   empleadoId: z.string().uuid().nullable().optional(),
   borradorId: z.string().uuid().optional(),
   revision: z.number().int().positive().optional(),
+  conversacionId: z.string().uuid().optional(),
+  guardarHistorial: z.boolean().optional(),
+  viaVoz: z.boolean().optional(),
 }).strict();
 
 export const ConfirmInputSchema = z.object({
@@ -169,6 +193,7 @@ export const ConfirmInputSchema = z.object({
   revision: z.number().int().positive(),
   aceptarHoraPasada: z.boolean().optional(),
   motivoTraslape: z.string().trim().min(1).max(500).optional(),
+  conversacionId: z.string().uuid().optional(),
 }).strict();
 
 const ServiceOptionSchema = z.object({
