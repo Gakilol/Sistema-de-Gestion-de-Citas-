@@ -464,12 +464,16 @@ describe('experiencia conversacional completa del asistente', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 
-  it('prepara una cita completa en un turno con el profesional de la sesión y sin Gemini', async () => {
+  it.each([
+    'agenda una cita de mario soto a las 8am para el sabado con servicio de corte',
+    '«Agenda una cita de Mario Soto a las 8 am para el sábado con servicio de corte',
+    '«Agenda una cita de Mario Soto a las 8 am para el sábado con servicio de corte».',
+  ])('prepara la cita en un turno sin Gemini al recibir %s', async (mensaje) => {
     const mario = { ...clientsDb[0], nombre: 'Mario Soto' };
     mocks.resolveClient.mockResolvedValue({ kind: 'found', client: mario });
     mocks.clienteFindUnique.mockResolvedValue(mario);
     mocks.availability.mockResolvedValue({ disponible: true, bloques: [{ hora: '08:00', disponible: true }] });
-    const result = await chat(admin, { mensaje: 'agenda una cita de mario soto a las 8am para el sabado con servicio de corte' });
+    const result = await chat(admin, { mensaje });
     expect(mocks.resolveClient).toHaveBeenCalledWith('mario soto', { limit: 6 });
     expect(result.draft).toMatchObject({
       clienteNombre: 'Mario Soto', empleadoId: CARLOS_ID, fecha: '2026-11-21', hora: '08:00', listo: true,
