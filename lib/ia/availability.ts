@@ -209,6 +209,7 @@ export interface CheckSlotParams {
   servicios: ServiceOption[];
   excludeCitaId?: string | null;
   db?: Db;
+  allowPast?: boolean;
 }
 
 export type CheckSlotResult =
@@ -252,6 +253,7 @@ export async function checkSpecificSlot(params: CheckSlotParams): Promise<CheckS
     servicios,
     excludeCitaId,
     db = prisma,
+    allowPast = false,
   } = params;
 
   const resolved = resolveAmbiguousHour(hora, horaAmbigua, franja);
@@ -262,7 +264,7 @@ export async function checkSpecificSlot(params: CheckSlotParams): Promise<CheckS
   const resolvedHora = resolved.resolved;
   const today = getBusinessTodayString();
   const nowTime = getBusinessNowTime();
-  if (fecha < today || (fecha === today && resolvedHora <= nowTime)) {
+  if (!allowPast && (fecha < today || (fecha === today && resolvedHora <= nowTime))) {
     const alternatives = await findRealSlotOptions({
       employees,
       preferredEmployeeId,

@@ -3,6 +3,7 @@
 import { authFetch } from '@/lib/api-client';
 import { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { UserRound, Plus, Edit, Trash2, X, Search, MessageCircle, CheckCircle2, Minus, AlertTriangle, UserPlus, UserCheck } from 'lucide-react';
 import { AdminSidebar } from '@/components/shared/admin-sidebar';
 import { AppointmentTimeSelector } from '@/components/appointments/AppointmentTimeSelector';
@@ -26,6 +27,7 @@ import {
 import { AppointmentListFilters } from '@/components/appointments/AppointmentListFilters';
 import { formatTime12Hour } from '@/lib/time-utils';
 import { APPOINTMENT_STATUS_BADGE_CLASSES, APPOINTMENT_STATUS_LABELS } from '@/lib/appointments/appointment-status';
+import { appointmentOverlapReasons } from '@/lib/appointments/overlap-reasons';
 import {
   APPOINTMENTS_PER_PAGE,
   APPOINTMENT_STATUS_OPTIONS,
@@ -807,14 +809,19 @@ function CitasContent() {
   };
 
   const renderAgendaNavigation = (compact = false) => (
-    <AppointmentWorkspaceToolbar
-      view={vistaModo}
-      scope={scope}
-      canSeeAll={canSeeAll}
-      compact={compact}
-      onViewChange={setVistaModo}
-      onScopeChange={handleScopeChange}
-    />
+    <div className={cn('flex min-w-0 items-center gap-2', compact ? 'shrink-0' : 'flex-wrap')}>
+      <Link href="/asistente" className="inline-flex min-h-9 shrink-0 items-center rounded-lg px-2.5 text-xs font-semibold text-primary hover:bg-primary/10">
+        Agendar con IA
+      </Link>
+      <AppointmentWorkspaceToolbar
+        view={vistaModo}
+        scope={scope}
+        canSeeAll={canSeeAll}
+        compact={compact}
+        onViewChange={setVistaModo}
+        onScopeChange={handleScopeChange}
+      />
+    </div>
   );
 
   const mainContent = (
@@ -1865,10 +1872,7 @@ function CitasContent() {
                   onChange={e => setSelectedOverlapReason(e.target.value)}
                   className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                 >
-                  <option value="Cliente en tiempo de espera">Cliente en tiempo de espera</option>
-                  <option value="Servicio rápido">Servicio rápido</option>
-                  <option value="Tinte/decoloración en proceso">Tinte/decoloración en proceso</option>
-                  <option value="Confirmado manualmente por el profesional">Confirmado manualmente por el profesional</option>
+                  {appointmentOverlapReasons.map(reason => <option key={reason}>{reason}</option>)}
                   <option value="Otro">Otro (especificar abajo)</option>
                 </select>
               </div>

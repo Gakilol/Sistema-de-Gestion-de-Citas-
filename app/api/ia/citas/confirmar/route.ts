@@ -9,7 +9,8 @@ export async function POST(request: NextRequest) {
     const user = await requireAssistantUser(request);
     const input = ConfirmInputSchema.safeParse(await readAssistantBody(request));
     if (!input.success) throw new AssistantError('Confirmación inválida.');
-    const result = await confirmDraft(user, input.data.borradorId, input.data.revision);
+    const { borradorId, revision, ...acknowledgements } = input.data;
+    const result = await confirmDraft(user, borradorId, revision, acknowledgements);
     return Response.json(result.body, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return assistantErrorResponse(error); }
 }

@@ -94,6 +94,9 @@ export interface DraftPayload {
   hora: string | null;
   operacion?: DraftOperation;
   franja?: TimeOfDayWindow | null;
+  horaAmbigua?: boolean;
+  cualquierProfesional?: boolean;
+  traslapes?: { clave: string; inicio: string; fin: string }[];
   citaObjetivoId?: string | null;
   citaObjetivoUpdatedAt?: string | null;
   citaObjetivoResumen?: TargetAppointmentSummary | null;
@@ -116,6 +119,12 @@ export interface DraftView extends DraftPayload {
   expiresAt: string;
   listo: boolean;
   faltantes: string[];
+  horaPasada?: boolean;
+}
+
+export interface AppointmentWhatsAppLinks {
+  citaCreada: string;
+  recordatorio: string;
 }
 
 export interface AgendaRow {
@@ -158,6 +167,8 @@ export const ChatInputSchema = z.object({
 export const ConfirmInputSchema = z.object({
   borradorId: z.string().uuid(),
   revision: z.number().int().positive(),
+  aceptarHoraPasada: z.boolean().optional(),
+  motivoTraslape: z.string().trim().min(1).max(500).optional(),
 }).strict();
 
 const ServiceOptionSchema = z.object({
@@ -215,6 +226,9 @@ export const DraftPayloadSchema = z.object({
   hora: z.string().nullable(),
   operacion: DraftOperationSchema.optional(),
   franja: TimeOfDayWindowSchema.nullable().optional(),
+  horaAmbigua: z.boolean().optional(),
+  cualquierProfesional: z.boolean().optional(),
+  traslapes: z.array(z.object({ clave: z.string(), inicio: z.string(), fin: z.string() })).optional(),
   citaObjetivoId: z.string().uuid().nullable().optional(),
   citaObjetivoUpdatedAt: z.string().nullable().optional(),
   citaObjetivoResumen: TargetAppointmentSummarySchema.nullable().optional(),

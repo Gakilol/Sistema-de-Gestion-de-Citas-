@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
-import { parseLocalDateToUTC } from '@/lib/timezone';
-import { calculateAppointmentAvailability, validateExactAppointmentTime, findAppointmentConflicts } from './appointment-availability';
+import { getBusinessNowTime, getBusinessTodayString, parseLocalDateToUTC } from '@/lib/timezone';
+import { calculateAppointmentAvailability, validateExactAppointmentTime, findAppointmentConflicts, type AppointmentConflict } from './appointment-availability';
 
 export interface AppointmentCreationInput {
   finalEmpleadoId: string; fecha: string; primerServicioId: string; duracionCalculada: number; hora: string;
@@ -8,19 +8,25 @@ export interface AppointmentCreationInput {
   serviciosParaCita: { id: string; duracion: number }[];
   idClienteFinal: string | null; finalClienteNombre: string; finalClienteTelefono: string | null;
   notas?: string | null; overlapReason?: string | null;
+  reviewedConflicts?: string[];
+  acknowledgePast?: boolean;
 }
 
-/** Shared atomic writer: the caller owns the transaction; every path uses the same professional/day lock. */
-export async function createAppointmentInTransaction(tx: Prisma.TransactionClient, input: AppointmentCreationInput) {
-  const { finalEmpleadoId, fecha, primerServicioId, duracionCalculada, hora, permitirHorarioExtendido, allowOverlap, userRole, userId, serviciosParaCita, idClienteFinal, finalClienteNombre, finalClienteTelefono, notas, overlapReason } = input;
-  // Bloqueo asesor de PostgreSQL para evitar carreras concurrentes en la misma fecha y estilista
-  const lockStr = `${finalEmpleadoId}_${fecha.split('T')[0]}`;
-  let hash = BigInt(0);
-  for (let i = 0; i < lockStr.length; i++) {
-    hash = BigInt.asIntN(64, (hash * BigInt(31)) + BigInt(lockStr.charCodeAt(i)));
-  }
-  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(${hash})`;
+export function isAppointmentTimePast(fecha: string, hora: string) {
+  const today = getBusinessTodayString();
+  return fecha < today || (fecha === today && hora <= getBusinessNowTime());
+}
 
+export function appointmentConflictKey(conflict: AppointmentConflict) {
+  return `${conflict.appointmentId}:${conflict.startTime}:${conflict.endTime}:${Boolean(conflict.allowOverlap)}`;
+}
+
+type AppointmentSlotInput = Pick<AppointmentCreationInput,
+  'finalEmpleadoId' | 'fecha' | 'hora' | 'primerServicioId' | 'duracionCalculada' |
+  'permitirHorarioExtendido' | 'allowOverlap' | 'userRole' | 'userId' | 'reviewedConflicts'>;
+
+export async function inspectAppointmentCreationSlot(tx: Prisma.TransactionClient, input: AppointmentSlotInput) {
+  const { finalEmpleadoId, fecha, primerServicioId, duracionCalculada, hora, permitirHorarioExtendido, allowOverlap, userRole, userId, reviewedConflicts } = input;
   const disponibilidad = await calculateAppointmentAvailability(
     finalEmpleadoId,
     fecha.split('T')[0],
@@ -52,10 +58,18 @@ export async function createAppointmentInTransaction(tx: Prisma.TransactionClien
   const isOverlapRequested = allowOverlap === true;
   const conflictosBloqueantes = conflictos.filter(c => !c.allowOverlap);
 
+  if (reviewedConflicts) {
+    const current = conflictos.map(appointmentConflictKey).sort();
+    const reviewed = [...reviewedConflicts].sort();
+    if (current.length !== reviewed.length || current.some((key, index) => key !== reviewed[index])) {
+      return { type: 'SCHEDULE_OVERLAP_CHANGED' as const, message: 'Cambió el traslape de este horario.', status: 409 };
+    }
+  }
+
   if (conflictosBloqueantes.length > 0) {
     if (!isOverlapRequested) {
       return {
-        type: 'SCHEDULE_OVERLAP',
+        type: 'SCHEDULE_OVERLAP' as const,
         message: 'El horario se cruza con otra cita.',
         conflicts: conflictosBloqueantes,
         status: 409
@@ -88,7 +102,26 @@ export async function createAppointmentInTransaction(tx: Prisma.TransactionClien
     return { error: 'Hora no disponible: ' + validacion.motivo, status: 400 };
   }
 
-  const hasConflict = conflictosBloqueantes.length > 0;
+  return { conflictos, hasConflict: conflictosBloqueantes.length > 0 };
+}
+
+/** Shared atomic writer: the caller owns the transaction; every path uses the same professional/day lock. */
+export async function createAppointmentInTransaction(tx: Prisma.TransactionClient, input: AppointmentCreationInput) {
+  const { finalEmpleadoId, fecha, primerServicioId, duracionCalculada, hora, allowOverlap, userId, serviciosParaCita, idClienteFinal, finalClienteNombre, finalClienteTelefono, notas, overlapReason } = input;
+  const lockStr = `${finalEmpleadoId}_${fecha.split('T')[0]}`;
+  let hash = BigInt(0);
+  for (let i = 0; i < lockStr.length; i++) {
+    hash = BigInt.asIntN(64, (hash * BigInt(31)) + BigInt(lockStr.charCodeAt(i)));
+  }
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(${hash})`;
+
+  const slot = await inspectAppointmentCreationSlot(tx, input);
+  if (slot.hasConflict === undefined) return slot;
+  if (input.acknowledgePast === false && isAppointmentTimePast(fecha, hora)) {
+    return { type: 'SCHEDULE_TIME_PASSED' as const, message: 'La hora de la cita ya pasó.', status: 409 };
+  }
+  const { conflictos, hasConflict } = slot;
+  const isOverlapRequested = allowOverlap === true;
   const c = await tx.cita.create({
     data: {
       cliente_id:       idClienteFinal,

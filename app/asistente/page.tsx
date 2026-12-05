@@ -9,6 +9,7 @@ import {
   Check,
   ChevronRight,
   Clock3,
+  Copy,
   Download,
   Loader2,
   Mic,
@@ -27,10 +28,12 @@ import { authFetch } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { formatDBDateLong } from '@/lib/timezone';
 import { formatTime12Hour } from '@/lib/time-utils';
+import { appointmentOverlapReasons } from '@/lib/appointments/overlap-reasons';
 import { useDictation } from '@/lib/ia/use-dictation';
 import { useSpeechSynthesis } from '@/lib/ia/use-speech-synthesis';
 import type {
   AssistantReply,
+  AppointmentWhatsAppLinks,
   ClientOption,
   DraftOperation,
   DraftView,
@@ -49,7 +52,7 @@ const ORDINAL_MASC_COMMANDS = ['el primero', 'el segundo', 'el tercero', 'el cua
 
 const welcome: Message = {
   role: 'assistant',
-  text: 'Hola. Puedes hablarme o escribirme naturalmente para agendar, reprogramar, cancelar o consultar citas. Por ejemplo: «Agenda a Ana López para corte el viernes por la tarde».',
+  text: 'Escribe o dicta en una frase. Por ejemplo: «Agenda una cita de Mario Soto a las 8 am para el sábado con servicio de corte».',
   spokenText:
     'Hola. Puedes hablarme o escribirme para gestionar citas y consultar horarios. Dime qué necesitas.',
 };
@@ -90,7 +93,11 @@ export default function AssistantPage() {
   const [error, setError] = useState('');
   const [unavailable, setUnavailable] = useState('');
   const [loadingCatalog, setLoadingCatalog] = useState(true);
-  const [completedAction, setCompletedAction] = useState<{ id: string; operacion: DraftOperation } | null>(null);
+  const [completedAction, setCompletedAction] = useState<{ operacion: DraftOperation; whatsapp: AppointmentWhatsAppLinks | null } | null>(null);
+  const [overlapReason, setOverlapReason] = useState('');
+  const [customOverlapReason, setCustomOverlapReason] = useState('');
+  const [copiedLink, setCopiedLink] = useState<keyof AppointmentWhatsAppLinks | null>(null);
+  const [manualCopy, setManualCopy] = useState<{ label: string; url: string } | null>(null);
   const [now, setNow] = useState(Date.now());
 
   const bottom = useRef<HTMLDivElement>(null);
@@ -170,6 +177,10 @@ export default function AssistantPage() {
     setInput('');
     setTranscriptFromVoice(false);
     setCompletedAction(null);
+    setCopiedLink(null);
+    setManualCopy(null);
+    setOverlapReason('');
+    setCustomOverlapReason('');
     setHighlightSummary(false);
 
     // Pending interpretation invalidates the visible confirmation until server responds.
@@ -233,7 +244,7 @@ export default function AssistantPage() {
   }
 
   async function confirm() {
-    if (!draft?.listo || busy) return;
+    if (!draft?.listo || busy || (hasOverlap && !selectedOverlapReason)) return;
     const currentOperation = draft.operacion ?? 'crear';
     tts.stop();
     setBusy(true);
@@ -243,13 +254,22 @@ export default function AssistantPage() {
       const response = await authFetch('/api/ia/citas/confirmar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ borradorId: draft.id, revision: draft.revision }),
+        body: JSON.stringify({
+          borradorId: draft.id,
+          revision: draft.revision,
+          ...(draft.horaPasada ? { aceptarHoraPasada: true } : {}),
+          ...(hasOverlap ? { motivoTraslape: selectedOverlapReason } : {}),
+        }),
       });
       const data = await response.json();
 
       if (!response.ok) {
-        const nextDraft = (data.draft as DraftView | undefined) ?? { ...draft, listo: false };
+        const nextDraft = (data.draft as DraftView | undefined) ?? (response.status >= 500 ? draft : { ...draft, listo: false });
         setDraft(nextDraft);
+        if (data.draft) {
+          setOverlapReason('');
+          setCustomOverlapReason('');
+        }
         setHighlightSummary(false);
 
         if (data.code === 'SLOT_OCCUPIED' || data.horariosOfrecidos?.length) {
@@ -275,7 +295,7 @@ export default function AssistantPage() {
       }
 
       const confirmedOp: DraftOperation = data.operacion ?? currentOperation;
-      setCompletedAction({ id: data.citaId, operacion: confirmedOp });
+      setCompletedAction({ operacion: confirmedOp, whatsapp: data.whatsapp ?? null });
       setDraft(null);
       setHighlightSummary(false);
 
@@ -298,12 +318,27 @@ export default function AssistantPage() {
     }
   }
 
+  async function copyWhatsAppLink(key: keyof AppointmentWhatsAppLinks, label: string, url: string) {
+    setCopiedLink(null);
+    setManualCopy(null);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(key);
+    } catch {
+      setManualCopy({ label, url });
+    }
+  }
+
   function newChat() {
     voice.cancel();
     tts.stop();
     setMessages([welcome]);
     setDraft(null);
     setCompletedAction(null);
+    setCopiedLink(null);
+    setManualCopy(null);
+    setOverlapReason('');
+    setCustomOverlapReason('');
     setHighlightSummary(false);
     setInput('');
     setTranscriptFromVoice(false);
@@ -314,19 +349,24 @@ export default function AssistantPage() {
   const disabled = busy || isLoading || loadingCatalog || Boolean(unavailable);
   const expired = draft ? new Date(draft.expiresAt).getTime() <= now : false;
   const activeOp: DraftOperation = draft?.operacion ?? 'crear';
+  const hasOverlap = activeOp === 'crear' && Boolean(draft?.traslapes?.length);
+  const selectedOverlapReason = (overlapReason === 'otro' ? customOverlapReason : overlapReason).trim();
+  const confirmLabel = hasOverlap
+    ? 'Guardar como cita intercalada'
+    : draft?.horaPasada ? 'Registrar cita pasada' : confirmButtonLabel(activeOp);
 
   return (
     <div className="flex min-h-dvh bg-background text-foreground lg:h-dvh lg:overflow-hidden">
       <AdminSidebar />
-      <main className="min-w-0 flex-1 overflow-y-auto pb-24 pt-16 lg:pb-0 lg:pt-0">
-        <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-6 sm:px-7 lg:h-full lg:px-9 lg:py-8">
+      <main className="h-dvh min-w-0 flex-1 overflow-y-auto pb-[calc(4rem+env(safe-area-inset-bottom))] pt-16 md:pb-0 lg:pt-0">
+        <div className="mx-auto flex h-full max-w-7xl flex-col gap-3 px-3 py-3 sm:px-7 lg:gap-5 lg:px-9 lg:py-8">
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-[0.18em] text-primary">
+              <p className="mb-1 hidden text-xs font-semibold uppercase tracking-[0.18em] text-primary lg:block">
                 Tu agenda, por voz o mensaje
               </p>
               <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Asistente NovaCita</h1>
-              <p className="mt-1.5 text-sm text-muted-foreground">
+              <p className="mt-1.5 hidden text-sm text-muted-foreground lg:block">
                 Di o escribe lo que necesitas; NovaCita consulta los datos reales y tú confirmas en pantalla.
               </p>
             </div>
@@ -373,10 +413,13 @@ export default function AssistantPage() {
             <div className="flex min-h-0 flex-1 flex-col">
               <section
                 aria-label="Conversación con el asistente"
-                className="flex min-h-[540px] min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card lg:min-h-0"
+                className="flex min-h-[335px] min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
-                  <div className="flex items-center gap-3">
+                <div className={cn(
+                  'flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 lg:flex lg:px-5 lg:py-3.5',
+                  voice.privacyMode === 'local' ? 'flex' : 'hidden',
+                )}>
+                  <div className="hidden items-center gap-3 lg:flex">
                     <span className="rounded-xl bg-primary/10 p-2 text-primary">
                       <Sparkles className="size-5" />
                     </span>
@@ -649,7 +692,7 @@ export default function AssistantPage() {
                         </div>
                       ) : null}
 
-                      <dl className="mt-4 space-y-2.5 text-sm">
+                      <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-sm sm:grid-cols-3">
                         {(activeOp === 'cancelar'
                           ? [
                               ['Cliente', draft.clienteNombre || 'Pendiente'],
@@ -664,7 +707,7 @@ export default function AssistantPage() {
                               ['Duración', draft.servicios.length ? `${draft.servicios.reduce((sum, service) => sum + service.duracion, 0)} minutos` : 'Pendiente'],
                               [activeOp === 'reprogramar' ? 'Nueva fecha' : 'Fecha', draft.fecha ? formatDBDateLong(`${draft.fecha}T00:00:00Z`) : 'Pendiente'],
                               [activeOp === 'reprogramar' ? 'Nueva hora' : 'Hora', draft.hora ? formatTime12Hour(draft.hora) : 'Pendiente'],
-                              ['Personal asignado', draft.profesionalNombre || 'Se asignará según disponibilidad'],
+                              ['Profesional', draft.profesionalNombre || 'Pendiente'],
                             ]
                         ).map(([label, value]) => (
                           <div key={label}>
@@ -673,6 +716,40 @@ export default function AssistantPage() {
                           </div>
                         ))}
                       </dl>
+
+                      {draft.horaPasada && (
+                        <p className="mt-3 rounded-lg bg-amber-500/10 p-3 text-sm font-medium">Esta cita ya pasó. Se registrará con la fecha y hora indicadas.</p>
+                      )}
+
+                      {hasOverlap && (
+                        <div className="mt-3 space-y-2 rounded-lg bg-amber-500/10 p-3 text-sm">
+                          <p className="font-semibold">Este horario se cruza con otra cita de {draft.profesionalNombre}.</p>
+                          <ul className="flex flex-wrap gap-x-3">
+                            {draft.traslapes?.map(({ clave, inicio, fin }) => (
+                              <li key={clave}>{formatTime12Hour(inicio)} – {formatTime12Hour(fin)}</li>
+                            ))}
+                          </ul>
+                          <label htmlFor="assistant-overlap-reason" className="block font-medium">Motivo del traslape</label>
+                          <select id="assistant-overlap-reason" value={overlapReason} onChange={event => setOverlapReason(event.target.value)}
+                            className="min-h-11 w-full rounded-lg border border-border bg-background px-2">
+                            <option value="">Selecciona un motivo</option>
+                            {appointmentOverlapReasons.map(reason => <option key={reason}>{reason}</option>)}
+                            <option value="otro">Otro</option>
+                          </select>
+                          {overlapReason === 'otro' && (
+                            <input aria-label="Especifica el motivo" value={customOverlapReason} maxLength={500}
+                              onChange={event => setCustomOverlapReason(event.target.value)}
+                              className="min-h-11 w-full rounded-lg border border-border bg-background px-2" />
+                          )}
+                          <button type="button" disabled={disabled} className="min-h-11 font-semibold text-primary underline"
+                            onClick={() => {
+                              setInput('Mejor a las ');
+                              inputRef.current?.focus();
+                            }}>
+                            Cambiar horario
+                          </button>
+                        </div>
+                      )}
 
                       {draft.faltantes.length ? (
                         <ul className="mt-4 space-y-1 rounded-xl bg-muted p-3 text-xs text-muted-foreground">
@@ -696,7 +773,7 @@ export default function AssistantPage() {
                         ref={confirmButtonRef}
                         type="button"
                         onClick={() => void confirm()}
-                        disabled={disabled || !draft.listo || expired}
+                        disabled={disabled || !draft.listo || expired || (hasOverlap && !selectedOverlapReason)}
                         className={cn(
                           'mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold disabled:opacity-40',
                           activeOp === 'cancelar'
@@ -704,7 +781,7 @@ export default function AssistantPage() {
                             : 'bg-primary text-primary-foreground',
                         )}
                       >
-                        <Check className="size-4" /> {confirmButtonLabel(activeOp)}
+                        <Check className="size-4" /> {confirmLabel}
                       </button>
                     </section>
                   ) : null}
@@ -716,6 +793,33 @@ export default function AssistantPage() {
                       <p className="mt-1 text-sm text-muted-foreground">
                         El cambio ya está reflejado en la agenda de NovaCita.
                       </p>
+                      {completedAction.whatsapp ? (
+                        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                          {([
+                            ['citaCreada', 'Copiar enlace de cita creada'],
+                            ['recordatorio', 'Copiar enlace de recordatorio'],
+                          ] as const).map(([key, label]) => (
+                            <button key={key} type="button" aria-label={label}
+                              className="flex min-h-11 items-center gap-2 rounded-lg border border-border bg-card px-3 text-left text-sm font-medium"
+                              onClick={() => {
+                                const url = completedAction.whatsapp?.[key];
+                                if (url) void copyWhatsAppLink(key, label, url);
+                              }}>
+                              {copiedLink === key ? <Check className="size-4 shrink-0" /> : <Copy className="size-4 shrink-0" />}
+                              {copiedLink === key ? 'Enlace copiado' : label}
+                            </button>
+                          ))}
+                        </div>
+                      ) : completedAction.operacion === 'crear' ? (
+                        <p className="mt-2 text-sm text-muted-foreground">No hay un número de WhatsApp válido para esta cita.</p>
+                      ) : null}
+                      {manualCopy && (
+                        <label className="mt-2 block text-sm">
+                          No se pudo copiar automáticamente. Selecciona y copia el enlace.
+                          <input aria-label={manualCopy.label.replace('Copiar', 'Seleccionar')} readOnly value={manualCopy.url}
+                            onFocus={event => event.currentTarget.select()} className="mt-1 w-full rounded border border-border bg-card p-2" />
+                        </label>
+                      )}
                       <Link href="/citas" className="mt-4 inline-flex items-center gap-1 text-sm font-semibold text-primary">
                         Ver agenda <ChevronRight className="size-4" />
                       </Link>
@@ -731,8 +835,8 @@ export default function AssistantPage() {
                 </div>
 
                 {/* Composer */}
-                <div className="border-t border-border p-4">
-                  <div className="mb-3 flex flex-wrap gap-2">
+                <div className="shrink-0 border-t border-border p-3 sm:p-4">
+                  <div className="mb-3 hidden flex-wrap gap-2 sm:flex">
                     {[
                       'Mi agenda de hoy',
                       'Horarios disponibles mañana por la tarde',
@@ -850,7 +954,7 @@ export default function AssistantPage() {
                       maxLength={1500}
                       rows={2}
                       disabled={disabled || voice.listening}
-                      placeholder="Ej.: Agenda a Ana López para corte el viernes por la tarde"
+                      placeholder="Ej.: Agenda a Mario Soto para corte el sábado a las 8 am"
                       className="min-h-16 min-w-0 flex-1 resize-none rounded-xl border border-border bg-background px-3 py-3 text-sm outline-none focus:ring-2 focus:ring-primary/40"
                     />
                     <button

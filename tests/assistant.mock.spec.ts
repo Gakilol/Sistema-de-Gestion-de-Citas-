@@ -282,6 +282,60 @@ test('conversación completa por voz y texto sin tabla, con corrección de trans
   expect(chatMessages[0]).toBe('Agenda a Ana López para corte el viernes por la tarde');
 });
 
+test('desde la agenda registra un traslape pasado y permite copiar cada enlace por separado', async ({ page }) => {
+  const registro = 'https://wa.me/50688889999?text=cita%20registrada';
+  const recordatorio = 'https://wa.me/50688889999?text=recordatorio';
+  const confirmations: unknown[] = [];
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copiedAppointmentLinks: copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async (value: string) => { copied.push(value); },
+    } });
+  });
+  await page.route('**/api/**', async route => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === '/api/auth/me') return route.fulfill({ json: { usuario: { ...employee, rol: 'ADMIN' } } });
+    if (pathname === '/api/ia/contexto') return route.fulfill({ json: { servicios: [service], empleados: [employee] } });
+    if (pathname === '/api/ia/chat') return route.fulfill({ json: {
+      text: 'Preparé la cita de Mario Soto.',
+      mode: 'local',
+      draft: {
+        id: draftId, revision: 1, clienteId: clientA.id, clienteNombre: 'Mario Soto',
+        empleadoId: employee.id, profesionalNombre: employee.nombre, servicios: [service],
+        fecha: '2026-11-17', hora: '08:00', horaPasada: true, operacion: 'crear', listo: true, faltantes: [],
+        expiresAt: new Date(Date.now() + 900000).toISOString(),
+        traslapes: [{ clave: 'conflict', inicio: '08:15', fin: '08:45' }],
+      },
+    } });
+    if (pathname === '/api/ia/citas/confirmar') {
+      confirmations.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: {
+        citaId: 'cita-creada', operacion: 'crear', whatsapp: { citaCreada: registro, recordatorio },
+      } });
+    }
+    if (pathname === '/api/citas') return route.fulfill({ json: { citas: [] } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/citas');
+  await page.getByRole('link', { name: 'Agendar con IA' }).click();
+  await page.getByRole('textbox', { name: 'Tu mensaje' }).fill('Registra el corte de Mario Soto ayer a las 8am');
+  await page.getByRole('button', { name: 'Enviar mensaje' }).click();
+  const preview = page.getByRole('region', { name: 'Resumen de la cita' });
+  await expect(preview).toContainText('Esta cita ya pasó');
+  await expect(preview).toContainText('8:15 AM');
+  const confirm = page.getByRole('button', { name: 'Guardar como cita intercalada' });
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel('Motivo del traslape').selectOption('Servicio rápido');
+  await confirm.click();
+  expect(confirmations).toEqual([{ borradorId: draftId, revision: 1, aceptarHoraPasada: true, motivoTraslape: 'Servicio rápido' }]);
+  await page.getByRole('button', { name: 'Copiar enlace de cita creada' }).click();
+  await page.getByRole('button', { name: 'Copiar enlace de recordatorio' }).click();
+  const copied = await page.evaluate(() => (window as Window & { __copiedAppointmentLinks?: string[] }).__copiedAppointmentLinks);
+  expect(copied).toEqual([registro, recordatorio]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('maneja cliente ambiguo con aclaración mínima y recupera conflicto de horario al confirmar', async ({ page }) => {
   let confirmAttempts = 0;
 

@@ -12,9 +12,15 @@ const mocks = vi.hoisted(() => ({
   catalog: vi.fn(),
   availability: vi.fn(),
   employeesFindMany: vi.fn(),
+  inspectSlot: vi.fn(),
+  findAppointment: vi.fn(),
 }));
 
-vi.mock('@/lib/appointments/create-appointment', () => ({ createAppointmentInTransaction: mocks.create }));
+vi.mock('@/lib/appointments/create-appointment', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/appointments/create-appointment')>(),
+  createAppointmentInTransaction: mocks.create,
+  inspectAppointmentCreationSlot: mocks.inspectSlot,
+}));
 vi.mock('@/lib/appointments/mutate-appointment', () => ({
   rescheduleAppointmentInTransaction: mocks.reschedule,
   cancelAppointmentInTransaction: mocks.cancel,
@@ -45,6 +51,14 @@ const payload = {
   fecha: '2026-11-18',
   hora: '15:00',
 };
+const cita = {
+  id: 'cita-1',
+  cliente_nombre: 'Cliente interno',
+  cliente_telefono: '88889999',
+  fecha: new Date('2026-11-18T00:00:00Z'),
+  hora: '15:00',
+  allowOverlap: false,
+};
 const fresh = () => ({
   id: 'draft-1',
   userId: user.id,
@@ -64,6 +78,7 @@ const tx = {
     findMany: mocks.employeesFindMany,
   },
   servicio: { findMany: mocks.catalog },
+  cita: { findFirst: mocks.findAppointment },
 };
 
 describe('confirmación de citas del asistente', () => {
@@ -73,7 +88,9 @@ describe('confirmación de citas del asistente', () => {
     mocks.find.mockResolvedValue(fresh());
     mocks.catalog.mockResolvedValue(payload.servicios);
     mocks.employeesFindMany.mockResolvedValue([{ id: payload.empleadoId, nombre: 'Carlos López' }]);
-    mocks.create.mockResolvedValue({ cita: { id: 'cita-1' }, conflictos: [], status: 201 });
+    mocks.create.mockResolvedValue({ cita, conflictos: [], status: 201 });
+    mocks.findAppointment.mockResolvedValue(cita);
+    mocks.inspectSlot.mockResolvedValue({ error: 'Horario no disponible' });
     mocks.reschedule.mockResolvedValue({ cita: { id: 'cita-existing' }, beforeData: { hora: '14:00' }, status: 200 });
     mocks.cancel.mockResolvedValue({ cita: { id: 'cita-existing', estado: 'CANCELADA' }, beforeData: { estado: 'PENDIENTE' }, status: 200 });
     mocks.update.mockImplementation(async ({ data }: { data: { revision?: { increment: number } } }) => ({
@@ -93,7 +110,13 @@ describe('confirmación de citas del asistente', () => {
 
   it('comprueba disponibilidad dentro del escritor compartido y consume el borrador', async () => {
     const result = await confirmDraft(user, 'draft-1', 2);
-    expect(result).toMatchObject({ status: 201, body: { citaId: 'cita-1' } });
+    expect(result).toMatchObject({ status: 201, body: {
+      citaId: 'cita-1',
+      whatsapp: {
+        citaCreada: expect.stringContaining(encodeURIComponent('su cita quedó registrada')),
+        recordatorio: expect.stringContaining(encodeURIComponent('le recordamos su cita')),
+      },
+    } });
     expect(mocks.create).toHaveBeenCalledWith(
       tx,
       expect.objectContaining({
@@ -113,10 +136,17 @@ describe('confirmación de citas del asistente', () => {
     mocks.find.mockResolvedValue({ ...fresh(), estado: 'CONFIRMADO', citaId: 'cita-1' });
     expect(await confirmDraft(user, 'draft-1', 2)).toMatchObject({
       status: 200,
-      body: { citaId: 'cita-1', replay: true },
+      body: { citaId: 'cita-1', replay: true, whatsapp: { citaCreada: expect.any(String), recordatorio: expect.any(String) } },
     });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it('registra la cita aun cuando no se puedan generar los enlaces de WhatsApp', async () => {
+    mocks.create.mockResolvedValueOnce({ cita: { ...cita, cliente_telefono: 'sin número' } });
+    expect(await confirmDraft(user, 'draft-1', 2)).toMatchObject({
+      status: 201, body: { citaId: 'cita-1', whatsapp: null },
+    });
   });
 
   it('serializa dos confirmaciones simultáneas del mismo borrador', async () => {
@@ -186,10 +216,40 @@ describe('confirmación de citas del asistente', () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it('rechaza una fecha pasada aunque el borrador se haya manipulado', async () => {
-    mocks.find.mockResolvedValue({ ...fresh(), payload: { ...payload, fecha: '2026-11-16' } });
-    await expect(confirmDraft(user, 'draft-1', 2)).rejects.toMatchObject({ status: 400 });
+  it.each([
+    ['2026-11-16', '15:00'],
+    ['2026-11-17', '07:45'],
+  ])('exige confirmación explícita antes de registrar %s a las %s', async (fecha, hora) => {
+    const pastPayload = { ...payload, fecha, hora };
+    mocks.find.mockResolvedValue({ ...fresh(), payload: pastPayload });
+    mocks.availability.mockResolvedValue({ disponible: true, bloques: [{ hora, disponible: true }] });
+    expect(await confirmDraft(user, 'draft-1', 2)).toMatchObject({
+      status: 409, body: { draft: { revision: 3, horaPasada: true, fecha, hora } },
+    });
     expect(mocks.create).not.toHaveBeenCalled();
+    mocks.find.mockResolvedValue({ ...fresh(), revision: 3, payload: pastPayload });
+    expect(await confirmDraft(user, 'draft-1', 3, { aceptarHoraPasada: true })).toMatchObject({
+      status: 201, body: { whatsapp: { citaCreada: expect.any(String), recordatorio: expect.any(String) } },
+    });
+    expect(mocks.create).toHaveBeenCalledWith(tx, expect.objectContaining({ fecha, hora, acknowledgePast: true }));
+  });
+
+  it('renueva una revisión normal cuando aparece un traslape y exige motivo al aceptarlo', async () => {
+    const conflict = { appointmentId: 'cita-ajena', startTime: '14:45', endTime: '15:15' };
+    const clave = 'cita-ajena:14:45:15:15:false';
+    mocks.create.mockResolvedValueOnce({ type: 'SCHEDULE_OVERLAP', status: 409 });
+    mocks.inspectSlot.mockResolvedValueOnce({ hasConflict: true, conflictos: [conflict] });
+    const refreshed = await confirmDraft(user, 'draft-1', 2);
+    const traslapes = [{ clave, inicio: '14:45', fin: '15:15' }];
+    expect(refreshed).toMatchObject({ status: 409, body: { draft: { hora: '15:00', revision: 3, listo: true, traslapes } } });
+    mocks.find.mockResolvedValue({ ...fresh(), revision: 3, payload: { ...payload, traslapes } });
+    await expect(confirmDraft(user, 'draft-1', 3)).rejects.toMatchObject({ status: 400 });
+    mocks.create.mockResolvedValueOnce({ cita: { ...cita, allowOverlap: true } });
+    expect(await confirmDraft(user, 'draft-1', 3, { motivoTraslape: 'Servicio rápido' })).toMatchObject({ status: 201 });
+    expect(mocks.create).toHaveBeenLastCalledWith(tx, expect.objectContaining({
+      allowOverlap: true, reviewedConflicts: [clave], overlapReason: 'Servicio rápido',
+    }));
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'APPOINTMENT_OVERLAP_CONFIRMED' }));
   });
 
   it('confirma una reprogramación conservando validaciones y auditoría', async () => {

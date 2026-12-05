@@ -46,7 +46,7 @@ export function mensajeConfirmacion(cita: CitaWA): string {
 }
 
 // ─── Recordatorio ───────────────────────────────────────────────────────────
-export function mensajeRecordatorio(cita: CitaWA): string {
+export function mensajeRecordatorio(cita: AppointmentNotification): string {
   const lines = [
     `${SALON_NAME}`,
     ``,
@@ -118,7 +118,21 @@ export function urlWhatsAppConfirmacion(cita: CitaWA): string | null {
   return generarEnlaceWA(cita.cliente_telefono, mensajeConfirmacion(cita));
 }
 
-export function urlWhatsAppRecordatorio(cita: CitaWA): string | null {
+type AppointmentNotification = Pick<CitaWA, 'cliente_nombre' | 'cliente_telefono' | 'fecha' | 'hora'>;
+
+export function urlWhatsAppCitaAgendada(cita: AppointmentNotification): string | null {
+  if (!cita.cliente_telefono) return null;
+  return generarEnlaceWA(cita.cliente_telefono, [
+    SALON_NAME,
+    '',
+    `Hola ${cita.cliente_nombre}, su cita quedó registrada.`,
+    '',
+    `Fecha: ${fmtFecha(cita.fecha)}`,
+    `Hora: ${formatTime12Hour(cita.hora)}`,
+  ].join('\n'));
+}
+
+export function urlWhatsAppRecordatorio<T extends AppointmentNotification>(cita: T): string | null {
   if (!cita.cliente_telefono) return null;
   return generarEnlaceWA(cita.cliente_telefono, mensajeRecordatorio(cita));
 }

@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import type { Prisma } from '@prisma/client';
+import { describe, expect, it, vi } from 'vitest';
 import { calculateAppointmentAvailability, findAppointmentConflicts } from '../../lib/appointments/appointment-availability';
+import { createAppointmentInTransaction } from '../../lib/appointments/create-appointment';
 
 const completedAppointment = {
   id: 'completed-1', empleado_id: 'staff-1', fecha: new Date('2026-09-25T00:00:00.000Z'),
@@ -26,5 +28,32 @@ describe('disponibilidad de horarios completados', () => {
     expect(availability.intervalosOcupados).toContainEqual(expect.objectContaining({ inicio: 600, fin: 660 }));
     const conflicts = await findAppointmentConflicts('staff-1', '2026-09-25', '10:00', 60, null, db);
     expect(conflicts).toHaveLength(1);
+  });
+
+  it('verifica bajo el bloqueo el traslape revisado y rechaza confirmaciones desactualizadas', async () => {
+    const db = database();
+    const create = vi.fn().mockResolvedValue({ id: 'cita-nueva' });
+    const lock = vi.fn();
+    const tx = {
+      ...db, $queryRaw: lock, cita: { ...db.cita, create }, citaServicio: { createMany: vi.fn() },
+    } as unknown as Prisma.TransactionClient;
+    const input = {
+      finalEmpleadoId: 'staff-1', fecha: '2026-09-25', hora: '10:30', primerServicioId: 'corte',
+      duracionCalculada: 30, serviciosParaCita: [{ id: 'corte', duracion: 30 }],
+      permitirHorarioExtendido: false, allowOverlap: true, userRole: 'EMPLEADO', userId: 'staff-1',
+      idClienteFinal: null, finalClienteNombre: 'Cliente', finalClienteTelefono: null,
+      overlapReason: 'Servicio rápido', acknowledgePast: true,
+    };
+    await expect(createAppointmentInTransaction(tx, {
+      ...input, reviewedConflicts: ['completed-1:10:00:10:45:false'],
+    })).resolves.toMatchObject({ type: 'SCHEDULE_OVERLAP_CHANGED' });
+    expect(lock).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+    await expect(createAppointmentInTransaction(tx, {
+      ...input, reviewedConflicts: ['completed-1:10:00:11:00:false'],
+    })).resolves.toMatchObject({ status: 201 });
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      allowOverlap: true, overlapReason: 'Servicio rápido', overlapConfirmedById: 'staff-1',
+    }) });
   });
 });

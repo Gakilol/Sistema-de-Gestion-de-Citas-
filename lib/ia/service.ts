@@ -2,14 +2,19 @@ import type { Prisma } from '@prisma/client';
 import type { z } from 'zod';
 import { prisma } from '@/lib/db';
 import {
-  getBusinessNowTime,
   getBusinessTodayString,
   isValidBusinessDateString,
   parseLocalDateToUTC,
 } from '@/lib/timezone';
 import { formatTime12Hour } from '@/lib/time-utils';
 import { calculateAppointmentAvailability } from '@/lib/appointments/appointment-availability';
-import { createAppointmentInTransaction } from '@/lib/appointments/create-appointment';
+import {
+  appointmentConflictKey,
+  createAppointmentInTransaction,
+  inspectAppointmentCreationSlot,
+  isAppointmentTimePast,
+} from '@/lib/appointments/create-appointment';
+import { urlWhatsAppCitaAgendada, urlWhatsAppRecordatorio } from '@/lib/whatsapp';
 import {
   cancelAppointmentInTransaction,
   rescheduleAppointmentInTransaction,
@@ -23,6 +28,7 @@ import {
   DraftPayloadSchema,
   type AgendaRow,
   type AppointmentCandidate,
+  type AppointmentWhatsAppLinks,
   type AssistantIntent,
   type AssistantReply,
   type ChatInputSchema,
@@ -86,12 +92,15 @@ export async function assistantCatalog(user: AssistantUser, db: Db = prisma) {
 }
 
 export function requireFutureTime(fecha: string, hora: string) {
+  requireValidAppointmentTime(fecha, hora);
+  if (isAppointmentTimePast(fecha, hora)) {
+    throw new AssistantError('Elige una fecha y hora futuras para la cita.');
+  }
+}
+
+function requireValidAppointmentTime(fecha: string, hora: string) {
   if (!isValidBusinessDateString(fecha) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hora)) {
     throw new AssistantError('La fecha o la hora no es válida.');
-  }
-  const today = getBusinessTodayString();
-  if (fecha < today || (fecha === today && hora <= getBusinessNowTime())) {
-    throw new AssistantError('Elige una fecha y hora futuras para la cita.');
   }
 }
 
@@ -280,16 +289,17 @@ async function draftView(
     if (!payload.fecha) {
       faltantes.push('Indica la fecha.');
     }
-    if (!payload.hora) {
+    if (!payload.hora || payload.horaAmbigua) {
       faltantes.push('Indica o elige la hora.');
     }
     if (!empleado?.activo || !empleado.esAgendable) {
       faltantes.push('Indica un profesional disponible.');
     }
     if (payload.empleadoId) scopedEmployee(user, payload.empleadoId);
-    if (payload.fecha && payload.hora) {
+    if (payload.fecha && payload.hora && !payload.horaAmbigua) {
       try {
-        requireFutureTime(payload.fecha, payload.hora);
+        if (operacion === 'crear') requireValidAppointmentTime(payload.fecha, payload.hora);
+        else requireFutureTime(payload.fecha, payload.hora);
       } catch (error) {
         if (error instanceof AssistantError) faltantes.push(error.message);
         else throw error;
@@ -303,6 +313,7 @@ async function draftView(
       && payload.hora
       && payload.servicios.length
       && !faltantes.length
+      && !payload.traslapes?.length
     ) {
       const availability = await calculateAppointmentAvailability(
         payload.empleadoId,
@@ -326,6 +337,9 @@ async function draftView(
     id,
     revision,
     expiresAt: expiresAt.toISOString(),
+    horaPasada: operacion === 'crear' && Boolean(
+      payload.fecha && payload.hora && !payload.horaAmbigua && isAppointmentTimePast(payload.fecha, payload.hora),
+    ),
     clienteNombre: cliente?.nombre ?? payload.citaObjetivoResumen?.clienteNombre ?? null,
     profesionalNombre: empleado?.nombre ?? payload.citaObjetivoResumen?.profesionalNombre ?? null,
     listo: faltantes.length === 0,
@@ -389,6 +403,8 @@ async function persistDraft(
 function shouldUseGemini(safeText: string, local: AssistantIntent): boolean {
   if (safeText === 'c0') return false;
   if (local.accion === 'confirmar_resumen' || local.accion === 'descartar') return false;
+  if (local.accion === 'borrador' && local.tieneCliente && local.fecha && local.hora
+    && !local.horaAmbigua && local.servicios?.length) return false;
   if (
     (local.opcionIndice !== undefined || local.seleccionUltima)
     && !local.fecha
@@ -437,6 +453,14 @@ function buildReadySummaryMessages(draft: DraftView, confirmPrompted = false) {
   const prefix = confirmPrompted
     ? 'Aquí tienes el resumen pendiente listo para confirmar:'
     : 'Listo, preparé la cita:';
+  if (draft.traslapes?.length || draft.horaPasada) {
+    const warnings = [
+      draft.horaPasada ? 'La hora de esta cita ya pasó.' : '',
+      draft.traslapes?.length ? 'Este horario se cruza con otra cita.' : '',
+    ].filter(Boolean).join(' ');
+    const text = `${prefix} ${draft.clienteNombre} · ${serviceNames} el ${dateText} a las ${timeText}${empText}. ${warnings} Revisa el resumen en pantalla.`;
+    return { text, spokenText: text };
+  }
   const text = `${prefix} ${draft.clienteNombre} · ${serviceNames} el ${dateText} a las ${timeText}${empText}. Por seguridad, revisa el resumen y pulsa «Confirmar cita» en pantalla para registrarla.`;
   const spokenText = confirmPrompted
     ? `El resumen de la cita de ${draft.clienteNombre} para ${serviceNames} el ${dateText} a las ${spokenTime}${empText} está en pantalla. Por seguridad, pulsa el botón Confirmar cita.`
@@ -625,7 +649,7 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
     }
 
     // Re-check live availability right now for crear / reprogramar so we warn immediately if it just got taken
-    if (op !== 'cancelar' && old.fecha && old.hora && old.servicios.length) {
+    if (op !== 'cancelar' && !old.traslapes?.length && old.fecha && old.hora && old.servicios.length) {
       const check = await checkSpecificSlot({
         employees: empleados,
         preferredEmployeeId: old.empleadoFijado || user.rol === 'EMPLEADO' ? old.empleadoId : old.empleadoId,
@@ -635,6 +659,7 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
         franja: old.franja,
         servicios: old.servicios,
         excludeCitaId: op === 'reprogramar' ? old.citaObjetivoId ?? null : null,
+        allowPast: op === 'crear',
       });
 
       if (check.kind !== 'available') {
@@ -921,12 +946,16 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
           : 'crear';
 
   const switchingOperation = Boolean(old && old.operacion && old.operacion !== requestedOperation);
+  const defaultEmployeeId = requestedOperation === 'crear' && empleados.some(employee => employee.id === user.id)
+    ? user.id
+    : null;
+  const initialEmployeeId = user.rol === 'EMPLEADO' ? user.id : input.empleadoId ?? defaultEmployeeId;
 
   const nextPayload: DraftPayload = switchingOperation || !old
     ? {
         clienteId: input.clienteId !== undefined ? input.clienteId : null,
-        empleadoId: user.rol === 'EMPLEADO' ? user.id : input.empleadoId ?? null,
-        empleadoFijado: Boolean(user.rol === 'EMPLEADO' || input.empleadoId),
+        empleadoId: initialEmployeeId,
+        empleadoFijado: Boolean(initialEmployeeId),
         servicios: [],
         fecha: null,
         hora: null,
@@ -966,6 +995,7 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
     nextPayload.empleadoId = scopedEmployee(user, spokenEmployee.id);
     nextPayload.empleadoFijado = true;
     nextPayload.profesionalesCandidatos = [];
+    nextPayload.cualquierProfesional = false;
   } else if (intent.cualquierProfesional) {
     if (user.rol === 'EMPLEADO') {
       nextPayload.empleadoId = user.id;
@@ -973,11 +1003,14 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
     } else {
       nextPayload.empleadoId = null;
       nextPayload.empleadoFijado = false;
+      nextPayload.cualquierProfesional = true;
     }
     nextPayload.profesionalesCandidatos = [];
-  } else if (input.empleadoId && user.rol !== 'EMPLEADO' && !nextPayload.empleadoId) {
+  } else if (input.empleadoId && user.rol !== 'EMPLEADO') {
     nextPayload.empleadoId = scopedEmployee(user, input.empleadoId);
     nextPayload.empleadoFijado = true;
+    nextPayload.cualquierProfesional = false;
+    nextPayload.profesionalesCandidatos = [];
   } else if (user.rol === 'EMPLEADO') {
     nextPayload.empleadoId = user.id;
     nextPayload.empleadoFijado = true;
@@ -1020,6 +1053,7 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
       }
       nextPayload.empleadoId = scopedEmployee(user, chosen.id);
       nextPayload.empleadoFijado = true;
+      nextPayload.cualquierProfesional = false;
       nextPayload.profesionalesCandidatos = [];
       nextPayload.pendiente = null;
     } else if (pendingField === 'cita' && nextPayload.citasCandidatas?.length) {
@@ -1047,6 +1081,7 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
       }
       nextPayload.fecha = chosenSlot.fecha;
       nextPayload.hora = chosenSlot.hora;
+      nextPayload.horaAmbigua = false;
       nextPayload.empleadoId = scopedEmployee(user, chosenSlot.empleadoId);
       nextPayload.horariosOfrecidos = [];
       nextPayload.pendiente = null;
@@ -1061,11 +1096,17 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
     nextPayload.serviciosCandidatos = [];
     serviceChanged = true;
   } else if (extracted.ambiguousServices?.length) {
+    nextPayload.servicios = [];
     nextPayload.serviciosCandidatos = extracted.ambiguousServices;
   }
 
   if (extracted.ambiguousEmployees?.length) {
     nextPayload.profesionalesCandidatos = extracted.ambiguousEmployees;
+    if (user.rol !== 'EMPLEADO') {
+      nextPayload.empleadoId = null;
+      nextPayload.empleadoFijado = false;
+      nextPayload.cualquierProfesional = false;
+    }
   }
 
   const previousDate = nextPayload.fecha;
@@ -1083,6 +1124,7 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
   // clear the previous slot so we re-query real availability for the new day/window!
   if ((dateChanged || windowChanged) && !intent.hora && !pickedSlotFromOption) {
     nextPayload.hora = null;
+    nextPayload.horaAmbigua = false;
     nextPayload.horariosOfrecidos = [];
     if (!nextPayload.empleadoFijado && user.rol !== 'EMPLEADO') {
       nextPayload.empleadoId = null;
@@ -1090,14 +1132,15 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
   }
 
   let explicitTimeRequested = false;
-  let requestedHora = nextPayload.hora;
-  let requestedHoraAmbigua = false;
   if (intent.hora) {
-    requestedHora = intent.hora;
-    requestedHoraAmbigua = Boolean(intent.horaAmbigua);
+    nextPayload.hora = intent.hora;
+    nextPayload.horaAmbigua = Boolean(intent.horaAmbigua);
     explicitTimeRequested = true;
     nextPayload.horariosOfrecidos = [];
   }
+  const requestedHora = nextPayload.hora;
+  const requestedHoraAmbigua = nextPayload.horaAmbigua;
+  nextPayload.traslapes = [];
 
   // ── 8C. Local Client Resolution & Homonym Disambiguation (INSIDE NovaCita only!) ──
   if (extracted.clientDisambiguationHint && nextPayload.clientesCandidatos?.length) {
@@ -1146,6 +1189,13 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
         clientesCandidatos: candidates,
       };
     } else {
+      nextPayload.clienteId = null;
+      nextPayload.clientesCandidatos = [];
+      if (requestedOperation !== 'crear') {
+        nextPayload.citaObjetivoId = null;
+        nextPayload.citaObjetivoResumen = null;
+        nextPayload.citasCandidatas = [];
+      }
       nextPayload.pendiente = 'cliente';
       const draft = await persistDraft(user, previous, nextPayload);
       const text = `No encontré a «${extracted.clientQuery}» en el directorio de clientes de NovaCita. Dime otro nombre o regístralo primero en Clientes.`;
@@ -1260,7 +1310,15 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
     return { ...base, text, spokenText: text, draft };
   }
 
-  if (nextPayload.fecha < today) {
+  if (requestedOperation === 'crear' && user.rol !== 'EMPLEADO' && !nextPayload.empleadoId && !nextPayload.cualquierProfesional) {
+    nextPayload.pendiente = 'profesional';
+    nextPayload.profesionalesCandidatos = empleados.slice(0, 10);
+    const draft = await persistDraft(user, previous, nextPayload);
+    const text = empleados.length ? '¿Con qué profesional quieres agendar?' : 'No hay profesionales activos para agendar.';
+    return { ...base, text, spokenText: text, draft, profesionalesCandidatos: nextPayload.profesionalesCandidatos };
+  }
+
+  if (nextPayload.fecha < today && requestedOperation === 'reprogramar') {
     nextPayload.fecha = null;
     nextPayload.hora = null;
     nextPayload.pendiente = 'fecha';
@@ -1299,10 +1357,12 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
       franja: nextPayload.franja,
       servicios: nextPayload.servicios,
       excludeCitaId,
+      allowPast: requestedOperation === 'crear',
     });
 
     if (check.kind === 'ambiguous_ampm') {
       nextPayload.hora = null;
+      nextPayload.horaAmbigua = false;
       nextPayload.pendiente = 'hora';
       const draft = await persistDraft(user, previous, nextPayload);
       const minStr = check.minute ? `:${String(check.minute).padStart(2, '0')}` : '';
@@ -1310,9 +1370,18 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
       return { ...base, text, spokenText: text, draft };
     }
 
-    if (check.kind === 'available') {
-      nextPayload.hora = check.slot.hora;
-      nextPayload.empleadoId = scopedEmployee(user, check.slot.empleadoId);
+    const employeeForOverlap = requestedOperation === 'crear' && check.kind === 'unavailable'
+      ? empleados.find(employee => employee.id === nextPayload.empleadoId)
+      : null;
+    const traslapes = employeeForOverlap && check.kind === 'unavailable'
+      ? await inspectCreationReview(user, nextPayload, employeeForOverlap.id, nextPayload.fecha, check.resolvedHora)
+      : null;
+
+    if (check.kind === 'available' || (check.kind === 'unavailable' && traslapes?.length)) {
+      nextPayload.hora = check.kind === 'available' ? check.slot.hora : check.resolvedHora;
+      nextPayload.horaAmbigua = false;
+      if (check.kind === 'available') nextPayload.empleadoId = scopedEmployee(user, check.slot.empleadoId);
+      nextPayload.traslapes = traslapes ?? [];
       nextPayload.horariosOfrecidos = [];
       nextPayload.pendiente = 'confirmacion';
       const draft = await persistDraft(user, previous, nextPayload);
@@ -1350,6 +1419,13 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
       horarios: check.alternatives.options.map(slot => slot.hora),
       horariosOfrecidos: check.alternatives.options,
     };
+  }
+
+  if (nextPayload.fecha < today) {
+    nextPayload.pendiente = 'hora';
+    const draft = await persistDraft(user, previous, nextPayload);
+    const text = '¿A qué hora quieres registrar esa cita pasada?';
+    return { ...base, text, spokenText: text, draft };
   }
 
   // No specific hour yet -> query real availability for the requested date & time-of-day window!
@@ -1390,6 +1466,35 @@ export async function chat(user: AssistantUser, input: z.infer<typeof ChatInputS
     horarios: found.options.map(slot => slot.hora),
     horariosOfrecidos: found.options,
   };
+}
+
+async function inspectCreationReview(
+  user: AssistantUser, payload: DraftPayload, empleadoId: string, fecha: string, hora: string, db: Db = prisma,
+): Promise<NonNullable<DraftPayload['traslapes']> | null> {
+  const check = await inspectAppointmentCreationSlot(db, {
+    finalEmpleadoId: empleadoId,
+    fecha,
+    hora,
+    primerServicioId: payload.servicios[0].id,
+    duracionCalculada: payload.servicios.reduce((sum, service) => sum + service.duracion, 0),
+    permitirHorarioExtendido: false,
+    allowOverlap: true,
+    userRole: user.rol,
+    userId: user.id,
+  });
+  if ('error' in check || 'type' in check) return null;
+  return check.hasConflict ? check.conflictos.map(conflict => ({
+    clave: appointmentConflictKey(conflict),
+    inicio: conflict.startTime,
+    fin: conflict.endTime,
+  })) : [];
+}
+
+function appointmentWhatsAppLinks(cita: Parameters<typeof urlWhatsAppCitaAgendada>[0] | null): AppointmentWhatsAppLinks | null {
+  if (!cita) return null;
+  const citaCreada = urlWhatsAppCitaAgendada(cita);
+  const recordatorio = urlWhatsAppRecordatorio(cita);
+  return citaCreada && recordatorio ? { citaCreada, recordatorio } : null;
 }
 
 function applyTargetAppointment(payload: DraftPayload, candidate: AppointmentCandidate, user: AssistantUser) {
@@ -1495,7 +1600,10 @@ async function buildConflictRecovery(
   };
 }
 
-export async function confirmDraft(user: AssistantUser, id: string, revision: number) {
+export async function confirmDraft(
+  user: AssistantUser, id: string, revision: number,
+  acknowledgements: { aceptarHoraPasada?: boolean; motivoTraslape?: string } = {},
+) {
   const result = await prisma.$transaction(async (tx: Db) => {
     await tx.$queryRaw`SELECT "id" FROM "IaBorrador" WHERE "id" = ${id} AND "userId" = ${user.id} FOR UPDATE`;
     const draft = await tx.iaBorrador.findFirst({ where: { id, userId: user.id } });
@@ -1510,7 +1618,15 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
     if (draft.estado === 'CONFIRMADO') {
       const existingId = draft.citaId ?? payload.citaObjetivoId;
       if (existingId) {
-        return { citaId: existingId, operacion, replay: true as const };
+        const cita = operacion === 'crear' ? await tx.cita.findFirst({
+          where: {
+            id: existingId,
+            created_by: user.id,
+            ...(user.rol === 'EMPLEADO' ? { empleado_id: user.id } : {}),
+          },
+          select: { cliente_nombre: true, cliente_telefono: true, fecha: true, hora: true },
+        }) : null;
+        return { citaId: existingId, operacion, replay: true as const, whatsapp: appointmentWhatsAppLinks(cita) };
       }
     }
     if (draft.estado !== 'BORRADOR' || draft.expiresAt <= new Date()) {
@@ -1600,7 +1716,30 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
       throw new AssistantError('Completa el borrador antes de confirmar.');
     }
     scopedEmployee(user, empleadoId);
-    requireFutureTime(fecha, hora);
+    requireValidAppointmentTime(fecha, hora);
+    if (payload.horaAmbigua) throw new AssistantError('Aclara la hora antes de confirmar.');
+    const horarioRevisado = payload.traslapes ?? [];
+    const motivoTraslape = acknowledgements.motivoTraslape?.trim();
+    if (horarioRevisado.length && !motivoTraslape) {
+      throw new AssistantError('Elige un motivo para guardar la cita intercalada.');
+    }
+
+    async function refreshReview(traslapes: NonNullable<DraftPayload['traslapes']>, error: string) {
+      payload.traslapes = traslapes;
+      const updated = await tx.iaBorrador.update({
+        where: { id },
+        data: { payload: payload as unknown as Prisma.InputJsonValue, revision: { increment: 1 } },
+      });
+      return {
+        changed: true as const,
+        error,
+        draft: await draftView(id, updated.revision, updated.expiresAt, payload, user, tx),
+      };
+    }
+
+    if (isAppointmentTimePast(fecha, hora) && !acknowledgements.aceptarHoraPasada) {
+      return refreshReview(horarioRevisado, 'La hora de la cita ya pasó. Revisa el resumen para registrarla.');
+    }
 
     const [cliente, empleado, services] = await Promise.all([
       tx.cliente.findUnique({ where: { id: clienteId }, select: { nombre: true, telefono: true } }),
@@ -1624,14 +1763,10 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
       )
     ) {
       payload.servicios = refreshed;
-      const updated = await tx.iaBorrador.update({
-        where: { id },
-        data: { payload: payload as unknown as Prisma.InputJsonValue, revision: { increment: 1 } },
-      });
-      return {
-        changed: true as const,
-        draft: await draftView(id, updated.revision, updated.expiresAt, payload, user, tx),
-      };
+      return refreshReview(
+        await inspectCreationReview(user, payload, empleadoId, fecha, hora, tx) ?? [],
+        'Cambió el servicio o su duración. Revisa el resumen actualizado y confirma de nuevo.',
+      );
     }
 
     const created = await createAppointmentInTransaction(tx, {
@@ -1642,7 +1777,10 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
       duracionCalculada: refreshed.reduce((sum, service) => sum + service.duracion, 0),
       serviciosParaCita: refreshed,
       permitirHorarioExtendido: false,
-      allowOverlap: false,
+      allowOverlap: horarioRevisado.length > 0 && Boolean(motivoTraslape),
+      overlapReason: motivoTraslape,
+      reviewedConflicts: horarioRevisado.length ? horarioRevisado.map(conflict => conflict.clave) : undefined,
+      acknowledgePast: Boolean(acknowledgements.aceptarHoraPasada),
       userRole: user.rol,
       userId: user.id,
       idClienteFinal: clienteId,
@@ -1650,6 +1788,17 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
       finalClienteTelefono: cliente.telefono,
     });
 
+    if (created.type === 'SCHEDULE_TIME_PASSED') {
+      return refreshReview(horarioRevisado, 'La hora de la cita ya pasó. Revisa el resumen para registrarla.');
+    }
+    if (created.type === 'SCHEDULE_OVERLAP' || created.type === 'SCHEDULE_OVERLAP_CHANGED') {
+      const traslapes = await inspectCreationReview(user, payload, empleadoId, fecha, hora, tx);
+      if (traslapes) {
+        return refreshReview(traslapes, traslapes.length
+          ? 'Este horario coincide con otra cita. Revisa el traslape antes de confirmar.'
+          : 'Cambió la disponibilidad de este horario. Revisa el resumen antes de confirmar.');
+      }
+    }
     if ('error' in created || 'type' in created) {
       return buildConflictRecovery(
         tx,
@@ -1661,14 +1810,21 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
     }
 
     await tx.iaBorrador.update({ where: { id }, data: { estado: 'CONFIRMADO', citaId: created.cita.id } });
-    return { citaId: created.cita.id, operacion, replay: false as const };
+    return {
+      citaId: created.cita.id,
+      operacion,
+      replay: false as const,
+      whatsapp: appointmentWhatsAppLinks(created.cita),
+      traslapeConfirmado: created.cita.allowOverlap,
+      motivoTraslape,
+    };
   }, { timeout: 15000 });
 
   if ('changed' in result) {
     return {
       status: 409,
       body: {
-        error: 'Cambió el servicio o su duración. Revisa el resumen actualizado y confirma de nuevo.',
+        error: result.error,
         draft: result.draft,
       },
     };
@@ -1729,6 +1885,19 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
         description: 'Cita registrada desde el asistente con confirmación en pantalla.',
         metadata: { origin: 'IA', draftId: id },
       });
+      if (result.traslapeConfirmado) {
+        await logAudit({
+          action: 'APPOINTMENT_OVERLAP_CONFIRMED',
+          module: 'CITAS',
+          status: 'SUCCESS',
+          userId: user.id,
+          userRole: user.rol,
+          entityType: 'Cita',
+          entityId: result.citaId,
+          description: 'Traslape confirmado desde el asistente.',
+          metadata: { origin: 'IA', draftId: id, reason: result.motivoTraslape },
+        });
+      }
     }
   }
 
@@ -1747,6 +1916,7 @@ export async function confirmDraft(user: AssistantUser, id: string, revision: nu
       mensaje,
       spokenText: mensaje,
       replay: result.replay,
+      ...(result.operacion === 'crear' ? { whatsapp: result.whatsapp ?? null } : {}),
     },
   };
 }

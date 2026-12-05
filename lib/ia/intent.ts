@@ -15,6 +15,7 @@ export function normalizeCommand(value: string): string {
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const VOCABULARY = new Set(`
+intercalada intercalado solapamiento superposicion traslape
 a acerca acuerdo adelante adelantar agrega agregar agendar agenda agendame agende agendo ahora al algo alguna algun algunas algunos am ambos anade anadir ante antes anula anular anularla apunta apuntame apuntar asigna asignar asistencia atender atenderlo ayer ayuda ayudame
 bajo barbero bien borrador borrar buena buenas bueno buenos busca buscame buscar
 cabello cambia cambiala cambialo cambiar cambiarla cambiarlo cancela cancelacion cancelaciones cancelada canceladas cancelala cancelalo cancelar cero chequea chequear cinco cita citas cliente clienta clientes como completada completadas con confirma confirmacion confirmada confirmadas confirmala confirmalo confirmar consulta consultar consultame correcto crea creame crear cual cuales cualquier cualquiera cuando cuanto cuarta cuarto cuatro cuenta cupo cupos
@@ -266,7 +267,10 @@ export function prepareSafeCommand(
     ...employees.map((_, i) => `e${i}`),
     ...(options.allowClientPlaceholder ? ['c0'] : []),
   ]);
-  const tokens = safe.split(/[\s,.;¿?¡!]+/).filter(Boolean);
+  const tokens = safe
+    .replace(/\b(\d{1,2}(?::[0-5]\d)?)\s*([ap])\.?\s*m\b\.?/g, '$1 $2m')
+    .split(/[\s,.;¿?¡!]+/)
+    .filter(Boolean);
   if (
     !tokens.length
     || tokens.some(

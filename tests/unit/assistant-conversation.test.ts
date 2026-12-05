@@ -51,7 +51,8 @@ vi.mock('@/lib/ia/provider', () => ({
   interpretCommand: mocks.interpret,
 }));
 
-vi.mock('@/lib/appointments/create-appointment', () => ({
+vi.mock('@/lib/appointments/create-appointment', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/appointments/create-appointment')>(),
   createAppointmentInTransaction: mocks.createCita,
 }));
 
@@ -119,7 +120,7 @@ vi.mock('@/lib/db', () => {
 
 import { chat, confirmDraft } from '../../lib/ia/service';
 
-const admin = { id: 'admin-1', rol: 'ADMIN' as const };
+const admin = { id: CARLOS_ID, rol: 'ADMIN' as const };
 const employeeCarlos = { id: CARLOS_ID, rol: 'EMPLEADO' as const };
 
 const clientsDb = [
@@ -461,5 +462,39 @@ describe('experiencia conversacional completa del asistente', () => {
     await expect(
       chat(employeeCarlos, { mensaje: 'Agenda a Ana López para corte el viernes', empleadoId: MARIA_ID }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('prepara una cita completa en un turno con el profesional de la sesión y sin Gemini', async () => {
+    const mario = { ...clientsDb[0], nombre: 'Mario Soto' };
+    mocks.resolveClient.mockResolvedValue({ kind: 'found', client: mario });
+    mocks.clienteFindUnique.mockResolvedValue(mario);
+    mocks.availability.mockResolvedValue({ disponible: true, bloques: [{ hora: '08:00', disponible: true }] });
+    const result = await chat(admin, { mensaje: 'agenda una cita de mario soto a las 8am para el sabado con servicio de corte' });
+    expect(mocks.resolveClient).toHaveBeenCalledWith('mario soto', { limit: 6 });
+    expect(result.draft).toMatchObject({
+      clienteNombre: 'Mario Soto', empleadoId: CARLOS_ID, fecha: '2026-11-21', hora: '08:00', listo: true,
+    });
+    expect(mocks.interpret).not.toHaveBeenCalled();
+    expect(mocks.createCita).not.toHaveBeenCalled();
+  });
+
+  it('conserva fecha, hora y servicio mientras una cuenta no agendable elige al profesional', async () => {
+    const receptionist = { id: 'admin-not-bookable', rol: 'ADMIN' as const };
+    const first = await chat(receptionist, { mensaje: 'Agenda a Ana López para corte el viernes a las 3 pm' });
+    expect(first.draft).toMatchObject({ pendiente: 'profesional', hora: '15:00', fecha: '2026-11-20' });
+    const next = await chat(receptionist, {
+      mensaje: 'el primero', borradorId: first.draft!.id, revision: first.draft!.revision,
+    });
+    expect(next.draft).toMatchObject({ empleadoId: CARLOS_ID, hora: '15:00', listo: true });
+  });
+
+  it('interpreta una cita de ayer y conserva la hora histórica para confirmar', async () => {
+    const mario = { ...clientsDb[0], nombre: 'Mario Soto' };
+    mocks.resolveClient.mockResolvedValue({ kind: 'found', client: mario });
+    mocks.clienteFindUnique.mockResolvedValue(mario);
+    mocks.availability.mockResolvedValue({ disponible: true, bloques: [{ hora: '08:00', disponible: true }] });
+    const result = await chat(admin, { mensaje: 'Registra el corte de Mario Soto ayer a las 8 am' });
+    expect(result.draft).toMatchObject({ fecha: '2026-11-18', hora: '08:00', horaPasada: true, listo: true });
+    expect(mocks.createCita).not.toHaveBeenCalled();
   });
 });
