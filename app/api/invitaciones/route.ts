@@ -102,11 +102,13 @@ export async function POST(req: NextRequest) {
 
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '') || req.nextUrl.origin;
   const inviteUrl = `${baseUrl}/invitacion/${rawToken}`;
+  const downloadUrl = `${baseUrl}/descargar`;
   const whatsappUrl = buildStaffInvitationWhatsAppUrl({
     phone: parsed.data.telefono,
     businessName: negocio?.nombre || 'NovaCita',
     staffName: parsed.data.nombreSugerido,
     inviteUrl,
+    downloadUrl,
     shortCode,
   });
 

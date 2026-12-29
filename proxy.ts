@@ -55,8 +55,10 @@ export async function proxy(req: NextRequest) {
 
   // Rutas y APIs públicas excluidas de protección por token
   const isPublicPath =
+    path === '/' ||
     path === '/login' ||
     path === '/registro' ||
+    path === '/unirse' ||
     path === '/descargar' ||
     path === '/olvide-contrasena' ||
     path === '/restablecer-contrasena' ||
@@ -79,7 +81,7 @@ export async function proxy(req: NextRequest) {
     path === '/icon.svg';
 
   if (isPublicPath) {
-    if (token && path === '/login' && jwtSecret) {
+    if (token && (path === '/login' || path === '/') && jwtSecret) {
       try {
         await jwtVerify(token, new TextEncoder().encode(jwtSecret));
         return NextResponse.redirect(new URL('/citas', req.url));

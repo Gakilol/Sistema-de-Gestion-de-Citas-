@@ -230,8 +230,14 @@ export default function Login() {
             <Link href="/registro">
               <span className="flex items-center gap-2">
                 <Store className="size-4 text-primary" />
-                <span>¿Tienes barbería o salón? Registra tu local gratis</span>
+                <span>Registrar mi local gratis</span>
               </span>
+              <ArrowRight className="size-4" />
+            </Link>
+          </Button>
+          <Button asChild variant="ghost" className="h-11 w-full justify-between px-4 text-sm font-semibold text-muted-foreground hover:text-foreground">
+            <Link href="/unirse">
+              <span>¿Eres colaborador? Unirme con código</span>
               <ArrowRight className="size-4" />
             </Link>
           </Button>

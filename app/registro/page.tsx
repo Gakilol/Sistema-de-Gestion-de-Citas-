@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowRight,
@@ -39,7 +40,8 @@ const TYPE_OPTIONS: Array<{ key: BusinessTypeKey; label: string; desc: string }>
   { key: 'OTRO', label: 'Otro negocio', desc: 'Cualquier servicio por agenda' },
 ];
 
-export default function RegistroLocalPage() {
+function RegistroLocalContent() {
+  const searchParams = useSearchParams();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [submitting, setSubmitting] = useState(false);
   const [showPass, setShowPass] = useState(false);
@@ -51,6 +53,13 @@ export default function RegistroLocalPage() {
   const [nombreDueno, setNombreDueno] = useState('');
   const [correo, setCorreo] = useState('');
   const [password, setPassword] = useState('');
+
+  useEffect(() => {
+    const emailParam = searchParams.get('email')?.trim();
+    if (emailParam) {
+      setCorreo((prev) => prev || emailParam);
+    }
+  }, [searchParams]);
 
   // Paso 2: Horarios y servicios iniciales
   const [horaApertura, setHoraApertura] = useState('09:00');
@@ -325,6 +334,13 @@ export default function RegistroLocalPage() {
               <span>Continuar a horario y servicios</span>
               <ArrowRight className="size-4" />
             </Button>
+
+            <p className="text-center text-xs text-muted-foreground">
+              ¿Te invitó tu jefe como colaborador?{' '}
+              <Link href="/unirse" className="font-bold text-primary hover:underline">
+                Unirme con código
+              </Link>
+            </p>
           </Card>
         )}
 
@@ -458,7 +474,7 @@ export default function RegistroLocalPage() {
 
         {step === 3 && (
           <Card className="surface-panel space-y-5 p-6 text-center">
-            <div className="mx-auto flex size-16 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+            <div className="mx-auto flex size-16 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
               <Check className="size-8" />
             </div>
             <div>
@@ -515,5 +531,19 @@ export default function RegistroLocalPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function RegistroLocalPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-dvh items-center justify-center bg-background text-sm text-muted-foreground">
+          Cargando registro...
+        </div>
+      }
+    >
+      <RegistroLocalContent />
+    </Suspense>
   );
 }

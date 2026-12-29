@@ -13,8 +13,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
   viewportFit: 'cover',
   themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f8fafc' },
     { media: '(prefers-color-scheme: dark)', color: '#080808' },
-    { media: '(prefers-color-scheme: light)', color: '#f7f7f4' },
   ],
 };
 
@@ -30,7 +30,7 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'black-translucent',
+    statusBarStyle: 'default',
     title: BRAND.appName,
   },
   icons: {
@@ -51,8 +51,8 @@ export default function RootLayout({
       <body className="h-full bg-background font-sans text-foreground antialiased">
         <ThemeProvider
           attribute="class"
-          defaultTheme="dark"
-          enableSystem
+          defaultTheme="light"
+          enableSystem={false}
           disableTransitionOnChange={false}
         >
           <AuthProvider>

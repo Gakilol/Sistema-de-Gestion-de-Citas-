@@ -12,7 +12,12 @@ import {
   Copy,
   UserPlus,
   Link2,
+  QrCode,
+  AlertTriangle,
+  Check,
 } from 'lucide-react';
+import QRCode from 'qrcode';
+import { formatShortInviteCode } from '@/lib/tenant/invitations';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AdminSidebar } from '@/components/shared/admin-sidebar';
 import { Button } from '@/components/ui/button';
@@ -80,6 +85,10 @@ function EmpleadosContent() {
   const [form, setForm] = useState(emptyForm);
   const [inviteForm, setInviteForm] = useState(emptyInviteForm);
   const [createdInvite, setCreatedInvite] = useState<CreatedInviteResult | null>(null);
+  const [inviteQrDataUrl, setInviteQrDataUrl] = useState<string>('');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [employeeToDelete, setEmployeeToDelete] = useState<EmployeeRecord | null>(null);
+  const [deletingEmployee, setDeletingEmployee] = useState(false);
   const [saving, setSaving] = useState(false);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [upgradeModal, setUpgradeModal] = useState<{ open: boolean; message?: string }>({ open: false });
@@ -117,21 +126,49 @@ function EmpleadosContent() {
     }
   }, [searchParams]);
 
-  const handleEliminarEmpleado = async (emp: EmployeeRecord) => {
-    if (!confirm(`¿Eliminar permanentemente a "${emp.nombre}"? Se borrarán sus citas, horarios y acceso al sistema. Los clientes se conservarán. Esta acción no se puede deshacer.`)) {
+  useEffect(() => {
+    if (!createdInvite?.inviteUrl) {
+      setInviteQrDataUrl('');
       return;
     }
+    let active = true;
+    QRCode.toDataURL(createdInvite.inviteUrl, {
+      width: 220,
+      margin: 1,
+      color: { dark: '#111827', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (active) setInviteQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setInviteQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [createdInvite?.inviteUrl]);
+
+  const handleEliminarEmpleado = (emp: EmployeeRecord) => {
+    setEmployeeToDelete(emp);
+  };
+
+  const confirmEliminarEmpleado = async () => {
+    if (!employeeToDelete || deletingEmployee) return;
+    setDeletingEmployee(true);
     try {
-      const res = await authFetch(`/api/empleados/${emp.id}`, { method: 'DELETE' });
+      const res = await authFetch(`/api/empleados/${employeeToDelete.id}`, { method: 'DELETE' });
       if (!res.ok) {
         const d = await res.json();
         throw new Error(d.error || 'Error al eliminar empleado');
       }
       const data = await res.json();
-      toast.success(data.mensaje || 'Empleado eliminado permanentemente');
+      toast.success(data.mensaje || 'Colaborador eliminado permanentemente');
+      setEmployeeToDelete(null);
       void fetchData();
     } catch (err: unknown) {
       toast.error(getErrorMessage(err, 'Error al eliminar empleado'));
+    } finally {
+      setDeletingEmployee(false);
     }
   };
 
@@ -302,22 +339,42 @@ function EmpleadosContent() {
                 <span className="text-[11px] text-muted-foreground">Vigencia 72h</span>
               </div>
               <div className="space-y-2">
-                {pendingInvites.map((inv) => (
-                  <div
-                    key={inv.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-border/60 bg-secondary/35 px-3 py-2 text-xs"
-                  >
-                    <div>
-                      <p className="font-bold text-foreground">{inv.nombreSugerido}</p>
-                      <p className="text-muted-foreground">
-                        Código: <span className="font-mono font-bold text-primary">{inv.codigoCorto}</span> · {inv.rol === 'ADMIN' ? 'Admin' : 'Colaborador'}
-                      </p>
+                {pendingInvites.map((inv) => {
+                  const formatted = formatShortInviteCode(inv.codigoCorto);
+                  return (
+                    <div
+                      key={inv.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-border/60 bg-secondary/35 px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-bold text-foreground">{inv.nombreSugerido}</p>
+                        <p className="text-muted-foreground">
+                          Código: <span className="font-mono text-sm font-black tracking-wider text-primary">{formatted}</span> · {inv.rol === 'ADMIN' ? 'Admin' : 'Colaborador'}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 gap-1 px-2.5 text-xs"
+                          onClick={async () => {
+                            await shareOrCopy({
+                              title: `Código de acceso a ${negocio?.nombre || 'NovaCita'}`,
+                              text: `Descarga NovaCita, toca "Unirme a una barbería" y pon el código: ${formatted}`,
+                            });
+                            toast.success(`Código ${formatted} copiado`);
+                          }}
+                        >
+                          <Copy className="size-3" />
+                          <span>Copiar</span>
+                        </Button>
+                        <Button size="sm" variant="ghost" className="h-8 text-xs text-destructive" onClick={() => handleRevokeInvite(inv.id)}>
+                          Cancelar
+                        </Button>
+                      </div>
                     </div>
-                    <Button size="sm" variant="ghost" className="h-8 text-xs text-destructive" onClick={() => handleRevokeInvite(inv.id)}>
-                      Cancelar
-                    </Button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </Card>
           )}
@@ -557,24 +614,60 @@ function EmpleadosContent() {
                 </Button>
               </form>
             ) : (
-              <div className="space-y-4 text-center">
-                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-                  <p className="text-sm font-bold text-foreground">
-                    ¡Enlace listo para {createdInvite.nombreSugerido}!
+              <div className="space-y-4 text-center max-h-[75dvh] overflow-y-auto pr-1 custom-scrollbar">
+                {/* Código gigante para dictar en la barbería */}
+                <div className="rounded-2xl border border-primary/30 bg-primary/8 p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Código para {createdInvite.nombreSugerido}
                   </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Código de respaldo: <span className="font-mono text-sm font-black text-primary">{createdInvite.codigoCorto}</span>
+                  <p className="mt-1.5 font-mono text-3xl font-black tracking-[0.2em] text-foreground">
+                    {formatShortInviteCode(createdInvite.codigoCorto)}
                   </p>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    Dile que descargue NovaCita, toque <strong>&ldquo;Unirme a una barbería&rdquo;</strong> y escriba este código.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-3 h-9 gap-1.5 bg-card text-xs font-bold"
+                    onClick={async () => {
+                      const codeFormatted = formatShortInviteCode(createdInvite.codigoCorto);
+                      await navigator.clipboard.writeText(codeFormatted).catch(() => {});
+                      setCopiedCode(true);
+                      toast.success(`Código ${codeFormatted} copiado`);
+                      setTimeout(() => setCopiedCode(false), 2000);
+                    }}
+                  >
+                    {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                    <span>{copiedCode ? 'Código copiado' : 'Copiar código'}</span>
+                  </Button>
                 </div>
 
+                {/* Botón principal: WhatsApp */}
                 <Button
                   type="button"
                   onClick={() => openExternalAppUrl(createdInvite.whatsappUrl)}
-                  className="h-12 w-full gap-2 bg-emerald-600 text-base font-bold text-white hover:bg-emerald-700"
+                  className="h-12 w-full gap-2 bg-[#25D366] text-base font-bold text-white hover:bg-[#1ebe5a]"
                 >
                   <MessageCircle className="size-5" />
-                  <span>Enviar invitación por WhatsApp</span>
+                  <span>Enviar por WhatsApp (código + app)</span>
                 </Button>
+
+                {/* QR escaneable ahí mismo en el local */}
+                {inviteQrDataUrl && (
+                  <div className="rounded-2xl border border-border/70 bg-card p-3.5">
+                    <div className="mb-2 flex items-center justify-center gap-1.5 text-xs font-bold text-muted-foreground">
+                      <QrCode className="size-3.5 text-primary" />
+                      <span>O que escanee este QR con su cámara</span>
+                    </div>
+                    <img
+                      src={inviteQrDataUrl}
+                      alt={`Código QR de invitación para ${createdInvite.nombreSugerido}`}
+                      className="mx-auto size-44 rounded-xl border border-border/60 bg-white p-2"
+                    />
+                  </div>
+                )}
 
                 <Button
                   type="button"
@@ -582,7 +675,7 @@ function EmpleadosContent() {
                   onClick={async () => {
                     const res = await shareOrCopy({
                       title: `Invitación a ${negocio?.nombre || 'NovaCita'}`,
-                      text: `Únete a ${negocio?.nombre || 'nuestro local'} en NovaCita:`,
+                      text: `Únete a ${negocio?.nombre || 'nuestro local'} en NovaCita con el código ${formatShortInviteCode(createdInvite.codigoCorto)}:`,
                       url: createdInvite.inviteUrl,
                     });
                     toast.success(res === 'copied' ? 'Enlace copiado al portapapeles' : 'Enlace compartido');
@@ -590,7 +683,7 @@ function EmpleadosContent() {
                   className="h-11 w-full gap-2"
                 >
                   <Copy className="size-4" />
-                  <span>Copiar o compartir enlace</span>
+                  <span>Copiar o compartir enlace directo</span>
                 </Button>
 
                 <Button
@@ -675,6 +768,52 @@ function EmpleadosContent() {
                 </Button>
               </div>
             </form>
+          </Card>
+        </div>
+      )}
+
+      {/* Modal Confirmar Eliminación de Colaborador */}
+      {employeeToDelete && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-employee-title"
+        >
+          <Card className="w-full max-w-md rounded-b-none rounded-t-3xl border-border/60 p-5 pb-safe shadow-2xl sm:rounded-2xl sm:p-6">
+            <div className="flex items-start gap-3">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive">
+                <AlertTriangle className="size-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 id="delete-employee-title" className="text-base font-bold text-foreground">
+                  ¿Eliminar a {employeeToDelete.nombre}?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  Se borrarán sus citas, horarios y acceso al sistema. Los clientes del local se conservarán. Esta acción no se puede deshacer.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deletingEmployee}
+                onClick={() => setEmployeeToDelete(null)}
+                className="h-11 flex-1"
+              >
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={deletingEmployee}
+                onClick={confirmEliminarEmpleado}
+                className="h-11 flex-1 font-bold"
+              >
+                {deletingEmployee ? 'Eliminando...' : 'Sí, eliminar'}
+              </Button>
+            </div>
           </Card>
         </div>
       )}

@@ -13,7 +13,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  Monitor,
   Moon,
   Scissors,
   Settings,
@@ -136,25 +135,20 @@ function ThemeToggle() {
 
   useEffect(() => setMounted(true), []);
 
-  const cycles = [
-    { value: 'light', icon: Sun, label: 'Claro' },
-    { value: 'dark', icon: Moon, label: 'Oscuro' },
-    { value: 'system', icon: Monitor, label: 'Sistema' },
-  ];
-  const current = mounted ? (cycles.find((option) => option.value === theme) ?? cycles[2]) : cycles[2];
-  const next = cycles[(cycles.indexOf(current) + 1) % cycles.length];
-  const Icon = current.icon;
+  const isDark = mounted && theme === 'dark';
+  const nextTheme = isDark ? 'light' : 'dark';
+  const Icon = isDark ? Moon : Sun;
 
   return (
     <button
       type="button"
-      onClick={() => setTheme(next.value)}
-      aria-label={mounted ? `Tema ${current.label}. Cambiar a ${next.label}` : 'Cambiar tema'}
+      onClick={() => setTheme(nextTheme)}
+      aria-label={mounted ? `Tema ${isDark ? 'Oscuro' : 'Claro'}. Cambiar a ${isDark ? 'Claro' : 'Oscuro'}` : 'Cambiar tema'}
       className="group flex h-10 w-full items-center gap-3 rounded-[10px] px-3 text-sm font-semibold text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-sidebar-accent hover:text-sidebar-foreground active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-sidebar-ring/45"
     >
       <Icon className="size-4" strokeWidth={1.8} />
-      <span className="flex-1 text-left">Tema {current.label.toLowerCase()}</span>
-      <ChevronRight className="size-3.5 rotate-90 opacity-45" />
+      <span className="flex-1 text-left">Tema {isDark ? 'oscuro' : 'claro'}</span>
+      <ChevronRight className="size-3.5 opacity-45" />
     </button>
   );
 }

@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { ArrowRight, BarChart3, CalendarDays, CalendarPlus, CheckCircle2, ChevronRight, Clock3, RefreshCcw, UserPlus } from 'lucide-react';
 import { AdminSidebar } from '@/components/shared/admin-sidebar';
+import { AppointmentDetailsSheet } from '@/components/appointments/AppointmentDetailsSheet';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/components/providers/auth-provider';
 import { authFetch } from '@/lib/api-client';
@@ -11,15 +13,21 @@ import { useAppointmentStatusSync } from '@/lib/appointments/use-appointment-sta
 import { APPOINTMENT_STATUS_BADGE_CLASSES, APPOINTMENT_STATUS_LABELS } from '@/lib/appointments/appointment-status';
 import { formatTime12Hour } from '@/lib/time-utils';
 import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
+import type { CalendarAppointment } from '@/components/appointments/appointment-calendar-types';
 
 interface DashboardAppointment {
   id: string;
   cliente_nombre: string;
+  cliente_telefono?: string | null;
+  empleado_id?: string;
   fecha: string;
   hora: string;
+  duracion?: number;
   estado: string;
+  notas?: string | null;
   servicio?: { nombre?: string };
-  empleado?: { nombre?: string };
+  empleado?: { id?: string; nombre?: string };
 }
 
 interface DashboardData {
@@ -58,10 +66,12 @@ function DashboardSkeleton() {
 }
 
 export default function Dashboard() {
+  const router = useRouter();
   const { user, isLoading: isAuthLoading } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [selectedCita, setSelectedCita] = useState<CalendarAppointment | null>(null);
 
   const load = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true); else setIsLoading(true);
@@ -138,8 +148,29 @@ export default function Dashboard() {
 
             {today.length > 0 ? (
               <div className="divide-y divide-border/70">
-                {today.slice(0, 4).map((appointment) => (
-                  <Link key={appointment.id} href="/citas" className="group flex min-h-[4.75rem] items-center gap-3 px-4 py-3 transition hover:bg-secondary/55 sm:px-5">
+                {today.slice(0, 6).map((appointment) => (
+                  <button
+                    key={appointment.id}
+                    type="button"
+                    onClick={() =>
+                      setSelectedCita({
+                        id: appointment.id,
+                        fecha: appointment.fecha,
+                        hora: appointment.hora,
+                        duracion: appointment.duracion ?? 30,
+                        empleado_id: appointment.empleado_id || appointment.empleado?.id || '',
+                        estado: appointment.estado,
+                        cliente_nombre: appointment.cliente_nombre,
+                        cliente_telefono: appointment.cliente_telefono ?? null,
+                        notas: appointment.notas ?? null,
+                        servicio: appointment.servicio,
+                        empleado: appointment.empleado
+                          ? { id: appointment.empleado.id || '', nombre: appointment.empleado.nombre || '' }
+                          : undefined,
+                      })
+                    }
+                    className="group flex min-h-[4.75rem] w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-secondary/55 sm:px-5"
+                  >
                     <span className="flex min-h-11 min-w-[4.75rem] shrink-0 items-center justify-center rounded-xl bg-primary/12 px-2 text-sm font-black tabular-nums text-primary">{formatTime12Hour(appointment.hora)}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-base font-bold text-foreground">{appointment.cliente_nombre}</span>
@@ -147,7 +178,7 @@ export default function Dashboard() {
                     </span>
                     <span className={cn('hidden rounded-full px-2.5 py-1 text-xs font-bold sm:inline-flex', APPOINTMENT_STATUS_BADGE_CLASSES[appointment.estado])}>{APPOINTMENT_STATUS_LABELS[appointment.estado] ?? appointment.estado}</span>
                     <ChevronRight className="size-5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-                  </Link>
+                  </button>
                 ))}
               </div>
             ) : (
@@ -195,6 +226,33 @@ export default function Dashboard() {
           )}
         </div>
       </main>
+
+      <AppointmentDetailsSheet
+        open={Boolean(selectedCita)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedCita(null);
+        }}
+        cita={selectedCita}
+        user={user}
+        onEdit={() => {
+          setSelectedCita(null);
+          router.push('/citas');
+        }}
+        onStatusChange={async (cita, nextEstado) => {
+          const res = await authFetch(`/api/citas/${cita.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ estado: nextEstado }),
+          });
+          if (!res.ok) {
+            toast.error('No se pudo actualizar el estado');
+            return;
+          }
+          setSelectedCita((prev) => (prev ? { ...prev, estado: nextEstado } : null));
+          toast.success(`Estado → ${APPOINTMENT_STATUS_LABELS[nextEstado] ?? nextEstado}`);
+          void load(true);
+        }}
+      />
     </div>
   );
 }

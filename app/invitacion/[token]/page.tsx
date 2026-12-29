@@ -125,7 +125,7 @@ export default function AceptarInvitacionPage() {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background p-4">
         <Card className="surface-panel max-w-md space-y-5 p-6 text-center">
-          <div className="mx-auto flex size-16 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+          <div className="mx-auto flex size-16 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
             <Check className="size-8" />
           </div>
           <div>
@@ -175,7 +175,7 @@ export default function AceptarInvitacionPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 px-3 py-2 text-xs text-emerald-300">
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
             <ShieldCheck className="size-4 shrink-0" />
             <span>Gratis para ti: tu acceso está cubierto por el local.</span>
           </div>

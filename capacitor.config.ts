@@ -24,25 +24,25 @@ const config = {
   },
   android: {
     allowMixedContent: false,
-    backgroundColor: '#080808',
+    backgroundColor: '#f8fafc',
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
   ios: {
     contentInset: 'automatic',
-    backgroundColor: '#080808',
+    backgroundColor: '#f8fafc',
     allowsLinkPreview: false,
   },
   plugins: {
     SplashScreen: {
-      launchShowDuration: 1200,
-      backgroundColor: '#080808',
+      launchShowDuration: 900,
+      backgroundColor: '#f8fafc',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
     },
     StatusBar: {
-      style: 'DARK',
-      backgroundColor: '#080808',
+      style: 'LIGHT',
+      backgroundColor: '#f8fafc',
     },
   },
 };

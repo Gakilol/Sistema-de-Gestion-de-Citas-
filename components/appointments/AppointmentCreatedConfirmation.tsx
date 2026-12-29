@@ -1,8 +1,28 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { CalendarDays, CalendarPlus, Check, CheckCircle2, Clipboard, Clock, Copy, Edit, Loader2, MessageCircle, Scissors, User, X } from 'lucide-react';
-import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
+import {
+  CalendarDays,
+  CalendarPlus,
+  Check,
+  CheckCircle2,
+  Clipboard,
+  Clock,
+  Edit,
+  Loader2,
+  MessageCircle,
+  Scissors,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
 import { formatDBDateLong } from '@/lib/timezone';
 import { formatTime12Hour } from '@/lib/time-utils';
@@ -34,11 +54,19 @@ function getServicios(cita: CalendarAppointment): string[] {
   return cita.servicio?.nombre ? [cita.servicio.nombre] : [];
 }
 
-export function AppointmentCreatedConfirmation({ cita, open, onClose, onEdit }: AppointmentCreatedConfirmationProps) {
-  const [loadingAction, setLoadingAction] = useState<'calendar' | 'whatsapp' | 'copy-info' | 'copy-link' | null>(null);
+export function AppointmentCreatedConfirmation({
+  cita,
+  open,
+  onClose,
+  onEdit,
+}: AppointmentCreatedConfirmationProps) {
+  const [loadingAction, setLoadingAction] = useState<'calendar' | 'whatsapp' | 'copy-info' | null>(null);
   if (!cita) return null;
 
-  const fecha = typeof cita.fecha === 'string' ? cita.fecha.split('T')[0] : new Date(cita.fecha).toISOString().split('T')[0];
+  const fecha =
+    typeof cita.fecha === 'string'
+      ? cita.fecha.split('T')[0]
+      : new Date(cita.fecha).toISOString().split('T')[0];
   const fin = calcularFinCita(fecha, cita.hora, cita.duracion);
   const servicios = getServicios(cita);
   const estado = cita.estado === 'CONFIRMADA' ? 'CONFIRMADA' : 'AGENDADA';
@@ -53,7 +81,10 @@ export function AppointmentCreatedConfirmation({ cita, open, onClose, onEdit }: 
     return data;
   };
 
-  const withAction = async (action: NonNullable<typeof loadingAction>, callback: (data: CalendarActions) => Promise<void> | void) => {
+  const withAction = async (
+    action: NonNullable<typeof loadingAction>,
+    callback: (data: CalendarActions) => Promise<void> | void,
+  ) => {
     if (loadingAction) return;
     setLoadingAction(action);
     try {
@@ -77,97 +108,163 @@ export function AppointmentCreatedConfirmation({ cita, open, onClose, onEdit }: 
 
   return (
     <Drawer open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
-      <DrawerContent className="max-h-[90dvh] min-h-0 rounded-t-3xl border-border/50 bg-card sm:mx-auto sm:mb-8 sm:max-w-xl sm:rounded-2xl" aria-live="polite">
-        <DrawerHeader className="shrink-0 border-b border-border/40 px-5 py-4 text-left">
+      <DrawerContent
+        className="max-h-[90dvh] min-h-0 rounded-t-3xl border-border bg-card sm:mx-auto sm:mb-8 sm:max-w-lg sm:rounded-2xl"
+        aria-live="polite"
+      >
+        <DrawerHeader className="shrink-0 border-b border-border/60 px-5 py-4 text-left">
           <div className="flex items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
               <CheckCircle2 className="size-5" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <DrawerTitle className="text-base">Cita creada correctamente</DrawerTitle>
+              <DrawerTitle className="text-base font-black">Cita creada correctamente</DrawerTitle>
               <DrawerDescription className="mt-1 flex items-center gap-2">
-                <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold tracking-wider text-emerald-700">
+                <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold tracking-wider text-emerald-700 dark:text-emerald-400">
                   {estado}
                 </span>
               </DrawerDescription>
             </div>
-            <Button variant="ghost" size="icon" className="size-11 shrink-0" onClick={onClose} aria-label="Cerrar confirmación">
-              <X />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-10 shrink-0 rounded-xl"
+              onClick={onClose}
+              aria-label="Cerrar confirmación"
+            >
+              <X className="size-4" />
             </Button>
           </div>
         </DrawerHeader>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <Info icon={<User className="size-4 text-primary" />} label="Cliente" value={cita.cliente_nombre} />
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Info icon={<CalendarDays className="size-4 text-blue-500" />} label="Fecha" value={formatDBDateLong(fecha)} />
-              <Info icon={<Clock className="size-4 text-emerald-500" />} label="Horario" value={`${formatTime12Hour(cita.hora)} – ${formatTime12Hour(fin.hora)}`} detail={`${cita.duracion} minutos`} />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <Info icon={<CalendarDays className="size-4 text-blue-600 dark:text-blue-400" />} label="Fecha" value={formatDBDateLong(fecha)} />
+              <Info
+                icon={<Clock className="size-4 text-emerald-600 dark:text-emerald-400" />}
+                label="Horario"
+                value={`${formatTime12Hour(cita.hora)} – ${formatTime12Hour(fin.hora)}`}
+                detail={`${cita.duracion} minutos`}
+              />
             </div>
-            <Info icon={<Scissors className="size-4 text-purple-500" />} label="Profesional" value={cita.empleado?.nombre || 'Profesional'} />
-            <div className="rounded-xl border border-border/30 bg-secondary/10 p-3.5">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Servicios</p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {servicios.map((servicio) => <span key={servicio} className="rounded-lg border border-primary/15 bg-primary/8 px-2.5 py-1 text-xs font-medium">{servicio}</span>)}
-              </div>
-            </div>
+            <Info
+              icon={<Scissors className="size-4 text-primary" />}
+              label="Profesional y servicios"
+              value={cita.empleado?.nombre || 'Profesional'}
+              detail={servicios.join(' · ') || undefined}
+            />
           </div>
         </div>
 
-        <DrawerFooter className="shrink-0 border-t border-border/40 bg-card px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
-          <Button className="h-11 w-full" disabled={Boolean(loadingAction)} onClick={() => {
-            const popup = window.open('', '_blank');
-            if (!popup) {
-              toast.error('El navegador bloqueó la apertura de Google Calendar');
-              return;
-            }
-            popup.opener = null;
-            withAction('calendar', (data) => { popup.location.href = data.googleCalendarUrl; });
-          }}>
-            {loadingAction === 'calendar' ? <Loader2 className="animate-spin" /> : <CalendarPlus />}
-            Agregar a Google Calendar
-          </Button>
+        <DrawerFooter className="shrink-0 space-y-2 border-t border-border/60 bg-card px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {cita.cliente_telefono?.trim() && (
-            <Button className="h-11 w-full bg-[#25D366] text-white hover:bg-[#1ebe5a]" disabled={Boolean(loadingAction)} onClick={() => {
-              const popup = window.open('', '_blank');
-              if (!popup) {
-                toast.error('El navegador bloqueó la apertura de WhatsApp');
-                return;
-              }
-              popup.opener = null;
-              withAction('whatsapp', (data) => {
-                if (!data.waUrlConfirmacion) {
-                  popup.close();
-                  toast.error('No se pudo preparar WhatsApp para este cliente');
+            <Button
+              className="h-12 w-full gap-2 bg-[#25D366] text-sm font-bold text-white hover:bg-[#1ebe5a]"
+              disabled={Boolean(loadingAction)}
+              onClick={() => {
+                const popup = window.open('', '_blank');
+                if (!popup) {
+                  toast.error('El navegador bloqueó la apertura de WhatsApp');
                   return;
                 }
-                popup.location.href = data.waUrlConfirmacion;
-              });
-            }}>
-              {loadingAction === 'whatsapp' ? <Loader2 className="animate-spin" /> : <MessageCircle />}
-              Enviar al cliente
+                popup.opener = null;
+                withAction('whatsapp', (data) => {
+                  if (!data.waUrlConfirmacion) {
+                    popup.close();
+                    toast.error('No se pudo preparar WhatsApp para este cliente');
+                    return;
+                  }
+                  popup.location.href = data.waUrlConfirmacion;
+                });
+              }}
+            >
+              {loadingAction === 'whatsapp' ? <Loader2 className="size-4 animate-spin" /> : <MessageCircle className="size-4" />}
+              Enviar confirmación por WhatsApp
             </Button>
           )}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <Button variant="outline" className="h-11" disabled={Boolean(loadingAction)} onClick={() => withAction('copy-info', (data) => copyText(data.mensaje, 'Información copiada'))}>
-              {loadingAction === 'copy-info' ? <Loader2 className="animate-spin" /> : <Clipboard />}
-              Copiar información
+
+          <div className="grid grid-cols-3 gap-2">
+            <Button
+              variant="outline"
+              className="h-11 gap-1 px-2 text-xs font-semibold"
+              disabled={Boolean(loadingAction)}
+              onClick={() => {
+                const popup = window.open('', '_blank');
+                if (!popup) {
+                  toast.error('El navegador bloqueó Google Calendar');
+                  return;
+                }
+                popup.opener = null;
+                withAction('calendar', (data) => {
+                  popup.location.href = data.googleCalendarUrl;
+                });
+              }}
+            >
+              {loadingAction === 'calendar' ? <Loader2 className="size-3.5 animate-spin" /> : <CalendarPlus className="size-3.5" />}
+              <span>Calendar</span>
             </Button>
-            <Button variant="outline" className="h-11" disabled={Boolean(loadingAction)} onClick={() => withAction('copy-link', (data) => copyText(data.url, 'Enlace de calendario copiado'))}>
-              {loadingAction === 'copy-link' ? <Loader2 className="animate-spin" /> : <Copy />}
-              Copiar enlace
+
+            <Button
+              variant="outline"
+              className="h-11 gap-1 px-2 text-xs font-semibold"
+              disabled={Boolean(loadingAction)}
+              onClick={() => withAction('copy-info', (data) => copyText(data.mensaje, 'Información copiada'))}
+            >
+              {loadingAction === 'copy-info' ? <Loader2 className="size-3.5 animate-spin" /> : <Clipboard className="size-3.5" />}
+              <span>Copiar</span>
             </Button>
-            <Button variant="outline" className="h-11" disabled={Boolean(loadingAction)} onClick={() => { onClose(); onEdit(cita); }}>
-              <Edit /> Editar cita
+
+            <Button
+              variant="outline"
+              className="h-11 gap-1 px-2 text-xs font-semibold"
+              disabled={Boolean(loadingAction)}
+              onClick={() => {
+                onClose();
+                onEdit(cita);
+              }}
+            >
+              <Edit className="size-3.5" />
+              <span>Editar</span>
             </Button>
           </div>
-          <Button variant="ghost" className="h-11" onClick={onClose}><Check /> Cerrar</Button>
+
+          <Button
+            variant={cita.cliente_telefono?.trim() ? 'ghost' : 'default'}
+            className="h-11 w-full gap-1.5 font-bold"
+            onClick={onClose}
+          >
+            <Check className="size-4" />
+            Listo
+          </Button>
         </DrawerFooter>
       </DrawerContent>
     </Drawer>
   );
 }
 
-function Info({ icon, label, value, detail }: { icon: ReactNode; label: string; value: string; detail?: string }) {
-  return <div className="flex items-start gap-3 rounded-xl border border-border/30 bg-secondary/20 p-3.5"><div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-background">{icon}</div><div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{label}</p><p className="mt-0.5 break-words text-sm font-semibold text-foreground">{value}</p>{detail && <p className="text-xs text-muted-foreground">{detail}</p>}</div></div>;
+function Info({
+  icon,
+  label,
+  value,
+  detail,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string;
+  detail?: string;
+}) {
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-border/60 bg-secondary/25 p-3">
+      <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-card shadow-2xs">
+        {icon}
+      </div>
+      <div className="min-w-0">
+        <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{label}</p>
+        <p className="mt-0.5 break-words text-sm font-bold text-foreground">{value}</p>
+        {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+      </div>
+    </div>
+  );
 }

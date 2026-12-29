@@ -107,7 +107,7 @@ export function AppointmentListFilters({
         )}
       </div>
 
-      <div className="hidden gap-3 bg-secondary/15 p-3 sm:grid sm:grid-cols-[minmax(16rem,1fr)_auto] lg:grid-cols-[minmax(18rem,1fr)_auto_auto] sm:p-4">
+      <div className="grid grid-cols-1 gap-2.5 bg-secondary/20 p-3 sm:grid-cols-[minmax(16rem,1fr)_auto] lg:grid-cols-[minmax(18rem,1fr)_auto_auto] sm:p-4">
         <label className="relative block">
           <span className="sr-only">Buscar citas</span>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -120,35 +120,37 @@ export function AppointmentListFilters({
           />
         </label>
 
-        <label>
-          <span className="sr-only">Filtrar por estado</span>
-          <select
-            value={status}
-            onChange={(event) => onStatusChange(event.target.value)}
-            className="min-h-10 min-w-[10.5rem] rounded-lg border border-border bg-background px-3 text-sm"
-          >
-            <option value="">Todos los estados</option>
-            {APPOINTMENT_STATUS_OPTIONS.map((option) => (
-              <option key={option} value={option}>{APPOINTMENT_STATUS_LABELS[option]}</option>
-            ))}
-          </select>
-        </label>
-
-        {showEmployeeFilter && (
-          <label className="sm:col-span-2 lg:col-span-1">
-            <span className="sr-only">Filtrar por estilista</span>
+        <div className="grid grid-cols-2 gap-2 sm:contents">
+          <label>
+            <span className="sr-only">Filtrar por estado</span>
             <select
-              value={employeeId}
-              onChange={(event) => onEmployeeChange(event.target.value)}
-              className="min-h-10 w-full min-w-[11rem] rounded-lg border border-border bg-background px-3 text-sm"
+              value={status}
+              onChange={(event) => onStatusChange(event.target.value)}
+              className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm sm:min-w-[10.5rem]"
             >
-              <option value="">Todo el equipo</option>
-              {employees.map((employee) => (
-                <option key={employee.id} value={employee.id}>{employee.nombre}</option>
+              <option value="">Todos los estados</option>
+              {APPOINTMENT_STATUS_OPTIONS.map((option) => (
+                <option key={option} value={option}>{APPOINTMENT_STATUS_LABELS[option]}</option>
               ))}
             </select>
           </label>
-        )}
+
+          {showEmployeeFilter && (
+            <label className="sm:col-span-2 lg:col-span-1">
+              <span className="sr-only">Filtrar por estilista</span>
+              <select
+                value={employeeId}
+                onChange={(event) => onEmployeeChange(event.target.value)}
+                className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm sm:min-w-[11rem]"
+              >
+                <option value="">Todo el equipo</option>
+                {employees.map((employee) => (
+                  <option key={employee.id} value={employee.id}>{employee.nombre}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
       </div>
     </section>
   );

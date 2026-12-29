@@ -126,7 +126,7 @@ export default function DescargarAppPage() {
         <Card className="surface-panel space-y-3 p-5">
           <p className="text-xs font-bold uppercase tracking-wider text-primary">Incluido al descargar</p>
           <ul className="space-y-2 text-sm text-muted-foreground">
-            <li className="flex items-center gap-2"><Check className="size-4 text-emerald-400" /><span><strong>Plan Gratis:</strong> 1 profesional y hasta 40 citas/mes</span></li>
+            <li className="flex items-center gap-2"><Check className="size-4 text-emerald-600 dark:text-emerald-400" /><span><strong>Plan Gratis:</strong> 1 profesional y hasta 40 citas/mes</span></li>
             <li className="flex items-center gap-2"><Check className="size-4 text-primary" /><span><strong>Plan Pro ($15/mes o $150/año):</strong> 1 pago cubre al dueño y todo el equipo + IA + Push</span></li>
           </ul>
           <div className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-2">
@@ -137,8 +137,13 @@ export default function DescargarAppPage() {
               </Link>
             </Button>
             <Button asChild variant="outline" className="h-12 font-semibold">
-              <Link href="/login">Ya tengo cuenta</Link>
+              <Link href="/unirse">Unirme con código</Link>
             </Button>
+          </div>
+          <div className="text-center pt-1">
+            <Link href="/login" className="text-xs font-semibold text-muted-foreground hover:text-primary">
+              ¿Ya tienes cuenta? Iniciar sesión
+            </Link>
           </div>
         </Card>
       </div>

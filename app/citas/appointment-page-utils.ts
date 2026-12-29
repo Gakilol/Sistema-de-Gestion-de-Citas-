@@ -28,6 +28,7 @@ export interface AppointmentServiceOption {
   nombre: string;
   duracion: number;
   activo?: boolean;
+  categoriaRel?: { nombre?: string; color?: string } | null;
 }
 
 export interface AppointmentClientOption {

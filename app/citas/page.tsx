@@ -4,9 +4,8 @@ import { authFetch } from '@/lib/api-client';
 import { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { UserRound, Plus, Edit, Trash2, X, Search, MessageCircle, CheckCircle2, Minus, AlertTriangle, UserPlus, UserCheck } from 'lucide-react';
+import { UserRound, Plus, Edit, Trash2, X, MessageCircle, AlertTriangle, UserPlus } from 'lucide-react';
 import { AdminSidebar } from '@/components/shared/admin-sidebar';
-import { AppointmentTimeSelector } from '@/components/appointments/AppointmentTimeSelector';
 import { PhoneInput } from '@/components/shared/PhoneInput';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,6 +18,9 @@ import { useAuth } from '@/components/providers/auth-provider';
 import { AppointmentCalendar } from '@/components/appointments/AppointmentCalendar';
 import { AppointmentDetailsSheet } from '@/components/appointments/AppointmentDetailsSheet';
 import { AppointmentCreatedConfirmation } from '@/components/appointments/AppointmentCreatedConfirmation';
+import { QuickBookingSheet } from '@/components/appointments/QuickBookingSheet';
+import { QuickRescheduleSheet } from '@/components/appointments/QuickRescheduleSheet';
+import { getRepeatAppointmentDate } from '@/lib/appointments/quick-actions';
 import {
   AppointmentWorkspaceToolbar,
   type AppointmentWorkspaceScope,
@@ -82,6 +84,7 @@ function CitasContent() {
   const [deleteOrigen, setDeleteOrigen] = useState<'agenda' | 'lista'>('agenda');
   const [isDeleting, setIsDeleting] = useState(false);
   const [citaResumen, setCitaResumen] = useState<CalendarAppointment | null>(null);
+  const [citaToReschedule, setCitaToReschedule] = useState<CalendarAppointment | null>(null);
   const [citaCreada, setCitaCreada] = useState<CalendarAppointment | null>(null);
   // Overrides optimistas para posición visual de citas siendo movidas/redimensionadas
   const [localCitaOverrides, setLocalCitaOverrides] = useState<Record<string, { fecha?: string; hora?: string; duracion?: number; empleado_id?: string }>>({});
@@ -391,6 +394,79 @@ function CitasContent() {
     setShowModal(true);
   };
 
+  // ─── Crear cliente rápido inline (sin modal extra) ──────────────────────
+  const handleQuickCreateClient = async ({
+    nombre,
+    telefono,
+  }: {
+    nombre: string;
+    telefono: string;
+  }): Promise<boolean> => {
+    try {
+      const res = await authFetch('/api/clientes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nombre, telefono: telefono || '', correo: '', notas: '' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error al crear cliente');
+
+      const nuevoCliente = data.cliente;
+      setClientesList((prev) => [nuevoCliente, ...prev]);
+      setForm((prev) => ({
+        ...prev,
+        cliente_id: nuevoCliente.id,
+        cliente_nombre: nuevoCliente.nombre,
+        cliente_telefono: nuevoCliente.telefono || '',
+      }));
+      setClienteBusqueda(nuevoCliente.nombre);
+      toast.success(`Cliente "${nuevoCliente.nombre}" creado y seleccionado`);
+      return true;
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, 'Error al crear cliente'));
+      return false;
+    }
+  };
+
+  // ─── Repetir cita en +N días (ej. +15 días) ─────────────────────────────
+  const handleRepeatCita = (cita: CalendarAppointment, offsetDays: number) => {
+    const rawDate =
+      typeof cita.fecha === 'string'
+        ? cita.fecha.split('T')[0]
+        : new Date(cita.fecha).toISOString().split('T')[0];
+    const nextDate = getRepeatAppointmentDate(rawDate, offsetDays);
+    const ids =
+      Array.isArray(cita.citaServicios) && cita.citaServicios.length > 0
+        ? cita.citaServicios.map((cs) => cs.servicio_id)
+        : cita.servicio_id
+          ? [cita.servicio_id]
+          : [];
+    const duraciones =
+      Array.isArray(cita.citaServicios) && cita.citaServicios.length > 0
+        ? cita.citaServicios.map((cs) => cs.duracion)
+        : cita.servicio_id
+          ? [cita.duracion]
+          : [];
+
+    setForm({
+      cliente_id: cita.cliente_id || '',
+      cliente_nombre: cita.cliente_nombre,
+      cliente_telefono: cita.cliente_telefono || '',
+      servicio_id: ids[0] || '',
+      servicio_ids: ids,
+      servicio_duraciones: duraciones,
+      empleado_id: cita.empleado_id,
+      fecha: nextDate,
+      hora: cita.hora,
+      notas: cita.notas || '',
+    });
+    setClienteBusqueda(cita.cliente_nombre || '');
+    setForzar(false);
+    setEditingId(null);
+    setShowModal(true);
+    toast.info(`Repitiendo cita para el ${formatAppointmentDate(nextDate)}`);
+  };
+
   // ─── Crear cliente inline desde formulario de cita ──────────────────────
   const handleCrearCliente = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -538,7 +614,10 @@ function CitasContent() {
   };
 
   const changeEstado = async (id: string, estado: string) => {
-    setCitas(prev => prev.map(c => c.id === id ? { ...c, estado } : c));
+    const prevCita = citas.find((c) => c.id === id);
+    const prevEstado = prevCita?.estado;
+    setCitas((prev) => prev.map((c) => (c.id === id ? { ...c, estado } : c)));
+    setCitaResumen((prev) => (prev && prev.id === id ? { ...prev, estado } : prev));
     try {
       const res = await authFetch(`/api/citas/${id}`, {
         method: 'PATCH',
@@ -549,7 +628,17 @@ function CitasContent() {
         fetchCitas();
         return;
       }
-      toast.success(`Estado → ${APPOINTMENT_STATUS_LABELS[estado]}`);
+      toast.success(`Estado → ${APPOINTMENT_STATUS_LABELS[estado]}`, {
+        action:
+          prevEstado && prevEstado !== estado
+            ? {
+                label: 'Deshacer',
+                onClick: () => {
+                  void changeEstado(id, prevEstado);
+                },
+              }
+            : undefined,
+      });
     } catch {
       fetchCitas();
     }
@@ -810,9 +899,11 @@ function CitasContent() {
 
   const renderAgendaNavigation = (compact = false) => (
     <div className={cn('flex min-w-0 items-center gap-2', compact ? 'shrink-0' : 'flex-wrap')}>
-      <Link href="/asistente" className="inline-flex min-h-9 shrink-0 items-center rounded-lg px-2.5 text-xs font-semibold text-primary hover:bg-primary/10">
-        Agendar con IA
-      </Link>
+      {!compact && (
+        <Link href="/asistente" className="inline-flex min-h-9 shrink-0 items-center rounded-lg px-2.5 text-xs font-semibold text-primary hover:bg-primary/10">
+          Agendar con IA
+        </Link>
+      )}
       <AppointmentWorkspaceToolbar
         view={vistaModo}
         scope={scope}
@@ -1126,7 +1217,14 @@ function CitasContent() {
                             : null;
                       const isPersonalizado = cita.citaServicios?.some((appointmentService) => appointmentService.duracion !== appointmentService.servicio?.duracion);
                       return (
-                        <Card key={cita.id} className="surface-panel p-4 bg-card/80 hover:bg-secondary/15 transition-colors space-y-3">
+                        <Card
+                          key={cita.id}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button, select, a')) return;
+                            setCitaResumen(cita);
+                          }}
+                          className="surface-panel cursor-pointer p-4 bg-card hover:bg-secondary/20 transition-colors space-y-3"
+                        >
                           <div className="flex justify-between items-start">
                             <div>
                               <p className="font-semibold text-foreground text-sm">{cita.cliente_nombre}</p>
@@ -1284,432 +1382,35 @@ function CitasContent() {
         </div>
       </main>
 
-      {/* Modal Principal de Cita */}
-      {showModal && (
-        <div
-          className="fixed inset-0 bg-black/75 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm animate-in fade-in slide-in-from-bottom-4 duration-200"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="cita-dialog-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowModal(false);
-          }}
-        >
-          <Card className="w-full sm:max-w-xl p-0 relative max-h-[94dvh] sm:max-h-[92vh] flex flex-col border-border/50 shadow-2xl rounded-t-3xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl overflow-hidden bg-card">
-            
-            {/* Tirador táctil superior para móvil */}
-            <div className="w-12 h-1 rounded-full bg-muted-foreground/30 mx-auto mt-2.5 mb-0 sm:hidden shrink-0" />
-
-            {/* Header del modal */}
-            <div className="flex items-center justify-between gap-3 p-4 sm:p-5 border-b border-border/40 shrink-0 bg-card/95 backdrop-blur-xl">
-              <div className="min-w-0">
-                <h2 id="cita-dialog-title" className="text-lg font-bold text-foreground">{editingId ? 'Editar cita' : 'Nueva cita'}</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">Fecha de la cita: <strong className="text-foreground">{formatAppointmentDate(form.fecha)}</strong></p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                className="h-11 w-11 p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
-                aria-label="Cerrar modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Formulario */}
-            <form id="cita-form" onSubmit={handleSubmit} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5 custom-scrollbar">
-              <div className="grid grid-cols-1 gap-3.5">
-
-                {/* ─── Selector Inteligente de Cliente ──────────────────── */}
-              <div className="col-span-2">
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1.5">Cliente *</label>
-                {form.cliente_id || form.cliente_nombre ? (
-                  /* Cliente seleccionado (registrado u ocasional) */
-                  <div className={cn(
-                    "flex items-center justify-between gap-2 p-3 rounded-xl border transition-all",
-                    form.cliente_id 
-                      ? "bg-emerald-500/8 border-emerald-500/30" 
-                      : "bg-amber-500/8 border-amber-500/30"
-                  )}>
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {form.cliente_id ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                      ) : (
-                        <UserCheck className="w-4 h-4 text-amber-500 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="text-sm font-bold text-foreground truncate">{form.cliente_nombre}</p>
-                          {!form.cliente_id && (
-                            <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
-                              cliente ocasional
-                            </span>
-                          )}
-                        </div>
-                        {form.cliente_telefono ? (
-                          <p className="text-xs text-muted-foreground">{form.cliente_telefono}</p>
-                        ) : !form.cliente_id ? (
-                          <p className="text-xs text-muted-foreground">Sin teléfono o correo registrado</p>
-                        ) : null}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForm((prev) => ({ ...prev, cliente_id: '', cliente_nombre: '', cliente_telefono: '' }));
-                        setClienteBusqueda('');
-                      }}
-                      className="min-h-11 text-xs text-muted-foreground hover:text-foreground border border-border/50 rounded-md px-3 py-1 transition-colors shrink-0"
-                    >
-                      Cambiar
-                    </button>
-                  </div>
-                ) : (
-                  /* Buscador inteligente */
-                  <div className="relative" ref={dropdownRef}>
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-                    <Input
-                      value={clienteBusqueda}
-                      onChange={e => {
-                        setClienteBusqueda(e.target.value);
-                        setClienteDropdownOpen(true);
-                        setForm((prev) => ({ ...prev, cliente_id: '', cliente_nombre: '', cliente_telefono: '' }));
-                      }}
-                      onFocus={() => setClienteDropdownOpen(true)}
-                      placeholder="Buscar por nombre, teléfono o correo..."
-                      className="pl-9"
-                      autoComplete="off"
-                    />
-                    {clienteDropdownOpen && (
-                      <div className="absolute z-50 top-full mt-1 w-full bg-card border border-border shadow-xl rounded-xl overflow-hidden">
-                        <div className="p-2 bg-muted/20 border-b border-border/50">
-                          <button
-                            type="button"
-                            className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
-                            onClick={() => {
-                              setClienteDropdownOpen(false);
-                              setFormNuevoCliente({ nombre: clienteBusqueda, telefono: '', correo: '', notas: '' });
-                              setPhoneValidCliente(false);
-                              setShowCrearCliente(true);
-                            }}
-                          >
-                            <UserPlus className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span className="truncate">Registrar cliente que no aparece</span>
-                          </button>
-                        </div>
-
-                        {clienteBusquedaLoading ? (
-                          <div className="px-4 py-4 text-center">
-                            <p className="text-sm font-semibold text-muted-foreground">Buscando clientes...</p>
-                          </div>
-                        ) : clientesFiltrados.length > 0 ? (
-                          <ul className="divide-y divide-border/40 max-h-48 overflow-y-auto">
-                            {clientesFiltrados.map(c => (
-                              <li key={c.id}>
-                                <button
-                                  type="button"
-                                  className="w-full text-left px-4 py-2.5 hover:bg-secondary/40 transition-colors"
-                                  onClick={() => {
-                                    setForm((prev) => ({
-                                      ...prev,
-                                      cliente_id: c.id,
-                                      cliente_nombre: c.nombre,
-                                      cliente_telefono: c.telefono || '',
-                                    }));
-                                    setClienteBusqueda(c.nombre);
-                                    setClienteDropdownOpen(false);
-                                  }}
-                                >
-                                  <p className="text-sm font-semibold text-foreground">{c.nombre}</p>
-                                  <p className="text-xs text-muted-foreground">
-                                    {[c.telefono, c.correo].filter(Boolean).join(' · ') || 'Sin contacto registrado'}
-                                  </p>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <div className="px-4 py-4 text-center space-y-2">
-                            <p className="text-sm font-semibold text-muted-foreground">No se encontró el cliente</p>
-                            <p className="text-xs text-muted-foreground">Usa el botón de arriba para crearlo aquí mismo.</p>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1.5">Servicio(s) *</label>
-                <div className="space-y-2">
-                  <select
-                    value=""
-                    onChange={e => {
-                      const val = e.target.value;
-                      if (!val) return;
-                      const s = servicios.find(srv => srv.id === val);
-                      setForm((prev) => {
-                        const isFirstWithSlotDuration = prev.servicio_ids.length === 0 && prev.servicio_duraciones.length === 1;
-                        const newDurations = isFirstWithSlotDuration
-                          ? [prev.servicio_duraciones[0]]
-                          : [...prev.servicio_duraciones, s ? s.duracion : 30];
-                        return {
-                          ...prev,
-                          servicio_ids: [...prev.servicio_ids, val],
-                          servicio_duraciones: newDurations,
-                        };
-                      });
-                    }}
-                      className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                  >
-                    <option value="">+ Agregar servicio...</option>
-                    {servicios
-                      .filter(s => s.activo || form.servicio_ids.includes(s.id))
-                      .map(s => (
-                        <option key={s.id} value={s.id}>{s.nombre} ({s.duracion} min)</option>
-                      ))}
-                  </select>
-
-                  {form.servicio_ids.length > 0 ? (
-                    <div className="border border-border/60 rounded-lg p-2.5 space-y-2 bg-secondary/15">
-                      {form.servicio_ids.map((id: string, index: number) => {
-                        const s = servicios.find(srv => srv.id === id);
-                        if (!s) return null;
-                        const currentDur = form.servicio_duraciones[index] ?? s.duracion;
-                        return (
-                          <div key={`${id}-${index}`} className="flex flex-col gap-2 bg-card border border-border/40 p-2.5 rounded-md text-sm">
-                            <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-semibold bg-primary/10 text-primary w-5 h-5 flex items-center justify-center rounded-full">
-                                  {index + 1}
-                                </span>
-                                 <span className="font-medium text-foreground">{s.nombre}</span>
-                                {currentDur !== s.duracion && (
-                                  <span className="text-[10px] bg-amber-500/10 text-amber-500 border border-amber-500/25 px-1.5 py-0.5 rounded font-semibold">
-                                    ⏱ personalizado
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setForm((prev) => {
-                                    const newIds = prev.servicio_ids.filter((_: string, idx: number) => idx !== index);
-                                    const newDurs = prev.servicio_duraciones.filter((_: number, idx: number) => idx !== index);
-                                    return {
-                                      ...prev,
-                                      servicio_ids: newIds,
-                                      servicio_duraciones: newDurs,
-                                    };
-                                  });
-                                }}
-                                className="text-muted-foreground hover:text-red-500 p-0.5 rounded transition-colors"
-                                title="Quitar servicio"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                            
-                            {/* Control Manual de Duración */}
-                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/20 flex-wrap sm:flex-nowrap">
-                              <div className="flex items-center gap-1">
-                                <span className="text-[10px] text-muted-foreground font-semibold uppercase mr-1">Duración:</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const newVal = Math.max(5, currentDur - 5);
-                                    setForm((prev) => {
-                                      const newDurs = [...prev.servicio_duraciones];
-                                      newDurs[index] = newVal;
-                                      return {
-                                        ...prev,
-                                        servicio_duraciones: newDurs,
-                                      };
-                                    });
-                                  }}
-                                  className="size-11 rounded bg-secondary/50 border border-border/50 hover:bg-secondary text-foreground active:scale-95 transition-all"
-                                >
-                                  <Minus className="w-3 h-3" />
-                                </button>
-                                <input
-                                  type="number"
-                                  min="5"
-                                  max="240"
-                                  value={currentDur}
-                                  onChange={(e) => {
-                                    const val = Math.max(5, Math.min(240, Number(e.target.value) || 5));
-                                    setForm((prev) => {
-                                      const newDurs = [...prev.servicio_duraciones];
-                                      newDurs[index] = val;
-                                      return {
-                                        ...prev,
-                                        servicio_duraciones: newDurs,
-                                      };
-                                    });
-                                  }}
-                                  className="h-11 w-14 text-xs text-center bg-background border border-border rounded-md focus:outline-none focus:ring-1 focus:ring-primary font-bold text-foreground"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const newVal = Math.min(240, currentDur + 5);
-                                    setForm((prev) => {
-                                      const newDurs = [...prev.servicio_duraciones];
-                                      newDurs[index] = newVal;
-                                      return {
-                                        ...prev,
-                                        servicio_duraciones: newDurs,
-                                      };
-                                    });
-                                  }}
-                                  className="size-11 rounded bg-secondary/50 border border-border/50 hover:bg-secondary text-foreground active:scale-95 transition-all"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                </button>
-                                <span className="text-[10px] text-muted-foreground font-medium">min</span>
-                              </div>
-                              
-                              {/* Presets rápidos */}
-                              <div className="flex gap-1">
-                                {[5, 10, 15, 30].map(p => (
-                                  <button
-                                    key={p}
-                                    type="button"
-                                    onClick={() => {
-                                      const newVal = Math.min(240, currentDur + p);
-                                      setForm((prev) => {
-                                        const newDurs = [...prev.servicio_duraciones];
-                                        newDurs[index] = newVal;
-                                        return {
-                                          ...prev,
-                                          servicio_duraciones: newDurs,
-                                        };
-                                      });
-                                    }}
-                                    className="px-1.5 py-0.5 rounded border border-primary/20 bg-primary/5 text-primary text-[10px] font-bold hover:bg-primary/10 active:scale-95 transition-all cursor-pointer"
-                                  >
-                                    +{p}m
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                      
-                      {(() => {
-                        const totalDur = form.servicio_duraciones.reduce((sum: number, dur: number) => sum + dur, 0);
-                        return (
-                          <div className="flex items-center justify-between pt-1.5 border-t border-border/50 px-1 text-xs font-semibold text-foreground">
-                            <span>Total: {form.servicio_ids.length} servicio(s)</span>
-                            <span className="text-primary font-bold">{totalDur} minutos</span>
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  ) : (
-                    <div className="p-3 border border-dashed border-border/60 rounded-lg text-xs text-muted-foreground italic text-center bg-secondary/10">
-                      No se ha seleccionado ningún servicio. Selecciona al menos uno.
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1.5">Empleado *</label>
-                <select
-                  value={form.empleado_id}
-                  onChange={e => setForm({ ...form, empleado_id: e.target.value, hora: '' })}
-                  required
-                  disabled={user?.rol === 'EMPLEADO'}
-                  className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm disabled:opacity-80 disabled:cursor-not-allowed"
-                >
-                  <option value="">Seleccionar empleado...</option>
-                  {/* Permitimos el empleado actual si estamos editando, e incluimos solo empleados ACTIVOS y no Soporte Técnico para nuevas citas */}
-                  {empleados
-                    .filter(e => (e.activo && e.rol !== 'TECH_SUPPORT') || e.id === form.empleado_id)
-                    .map(e => (
-                      <option key={e.id} value={e.id}>{e.nombre}{e.especialidad ? ` (${e.especialidad})` : ''}</option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1.5">Fecha *</label>
-                <Input
-                  type="date"
-                  value={form.fecha}
-                  onChange={e => setForm({ ...form, fecha: e.target.value, hora: '' })}
-                  required
-                  className="min-h-11"
-                />
-              </div>
-              {form.fecha && form.empleado_id && (
-                <div className="bg-secondary/30 border border-border/50 rounded-xl p-4">
-                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-3">Selecciona la Hora *</label>
-                  <AppointmentTimeSelector
-                    empleadoId={form.empleado_id}
-                    fecha={form.fecha}
-                    servicioId={form.servicio_ids[0]}
-                    duracionTotal={form.servicio_duraciones.reduce((sum: number, dur: number) => sum + dur, 0)}
-                    selectedTime={form.hora}
-                    onTimeSelect={h => setForm((prev) => ({ ...prev, hora: h }))}
-                    excludeCitaId={editingId}
-                  />
-                </div>
-              )}
-              {form.servicio_ids.length > 0 && (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-primary/5 border border-primary/20 rounded-xl p-3.5 text-sm">
-                  <p>
-                    <span className="text-muted-foreground">Duración total:</span>{' '}
-                    <strong className="text-foreground">
-                      {form.servicio_duraciones.reduce((sum: number, dur: number) => sum + dur, 0)}{' '}
-                      minutos
-                    </strong>
-                  </p>
-                </div>
-              )}
-              <div>
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1.5">Notas / Comentarios</label>
-                <Input className="min-h-11" value={form.notas} onChange={e => setForm({ ...form, notas: e.target.value })} placeholder="Observaciones o peticiones especiales..." />
-              </div>
-            </form>
-
-            {/* Sticky Bottom Actions Bar */}
-              <div className="shrink-0 border-t border-border/40 p-4 sm:p-5 bg-card pb-[max(1rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3 z-30">
-              <div>
-                {editingId && (() => {
-                  const currentCita = citas.find(c => c.id === editingId);
-                  const canDelete = user?.rol === 'ADMIN' || user?.rol === 'TECH_SUPPORT' || (user?.rol === 'EMPLEADO' && currentCita?.created_by === user.id);
-                   if (canDelete && currentCita) {
-                    return (
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        onClick={() => confirmDelete(currentCita, 'agenda')}
-                        className="cursor-pointer font-bold gap-1.5 bg-destructive hover:bg-destructive/90 text-destructive-foreground h-11 text-xs sm:text-sm px-3"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                        <span className="hidden sm:inline">Eliminar Cita</span>
-                        <span className="sm:hidden">Eliminar</span>
-                      </Button>
-                    );
-                  }
-                  return null;
-                })()}
-              </div>
-              <div className="flex items-center gap-2.5 ml-auto">
-                <Button type="button" variant="outline" onClick={() => setShowModal(false)} className="h-11 px-4 text-sm font-semibold cursor-pointer">
-                  Cancelar
-                </Button>
-                <Button type="submit" form="cita-form" disabled={saving} className="h-11 px-5 text-sm font-bold cursor-pointer">
-                  {saving ? 'Guardando...' : (editingId ? 'Actualizar' : 'Crear Cita')}
-                </Button>
-              </div>
-            </div>
-          </Card>
-        </div>
-      )}
+      {/* Bottom Sheet Rápido de Nueva / Editar Cita */}
+      <QuickBookingSheet
+        open={showModal}
+        editingId={editingId}
+        form={form}
+        setForm={setForm}
+        servicios={servicios}
+        empleados={empleados}
+        clientesList={clientesList}
+        clientesFiltrados={clientesFiltrados}
+        clienteBusqueda={clienteBusqueda}
+        setClienteBusqueda={setClienteBusqueda}
+        clienteDropdownOpen={clienteDropdownOpen}
+        setClienteDropdownOpen={setClienteDropdownOpen}
+        clienteBusquedaLoading={clienteBusquedaLoading}
+        dropdownRef={dropdownRef}
+        user={user}
+        currentCita={editingId ? citas.find((c) => c.id === editingId) : undefined}
+        saving={saving}
+        onClose={() => setShowModal(false)}
+        onSubmit={handleSubmit}
+        onOpenFullCreateClient={(prefillName) => {
+          setFormNuevoCliente({ nombre: prefillName, telefono: '', correo: '', notas: '' });
+          setPhoneValidCliente(true);
+          setShowCrearCliente(true);
+        }}
+        onQuickCreateClient={handleQuickCreateClient}
+        onDelete={(cita) => confirmDelete(cita, 'agenda')}
+      />
     </div>
   );
 
@@ -2003,7 +1704,7 @@ function CitasContent() {
 
 
 
-      {/* Bottom Sheet de Detalle de Cita */}
+      {/* Bottom Sheet de Detalle y Acciones en 1 Toque */}
       <AppointmentDetailsSheet
         open={!!citaResumen}
         onOpenChange={(open) => {
@@ -2014,6 +1715,39 @@ function CitasContent() {
         onEdit={(cita) => {
           setCitaResumen(null);
           openEdit(cita);
+        }}
+        onStatusChange={async (cita, nextEstado) => {
+          await changeEstado(cita.id, nextEstado);
+        }}
+        onReschedule={(cita) => {
+          setCitaResumen(null);
+          setCitaToReschedule(cita);
+        }}
+        onRepeat={(cita, offsetDays) => {
+          setCitaResumen(null);
+          handleRepeatCita(cita, offsetDays);
+        }}
+        onDelete={(cita) => {
+          setCitaResumen(null);
+          confirmDelete(cita, vistaModo);
+        }}
+      />
+
+      {/* Reprogramación rápida sin drag-and-drop */}
+      <QuickRescheduleSheet
+        open={!!citaToReschedule}
+        onOpenChange={(open) => {
+          if (!open) setCitaToReschedule(null);
+        }}
+        cita={citaToReschedule}
+        empleados={empleados}
+        user={user}
+        onConfirm={async (params) => {
+          const result = await handleMoveCita(params);
+          if (!result || !result.error) {
+            toast.success('Cita reprogramada correctamente');
+          }
+          return result;
         }}
       />
 

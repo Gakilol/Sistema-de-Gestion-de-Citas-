@@ -19,6 +19,37 @@ export function generateShortInviteCode(): string {
   return code;
 }
 
+export function formatShortInviteCode(rawCode: string): string {
+  const clean = rawCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (clean.length === 6) {
+    return `${clean.slice(0, 3)}-${clean.slice(3)}`;
+  }
+  return clean;
+}
+
+export function parseInviteInput(
+  raw: string,
+): { mode: 'code' | 'token'; value: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const urlMatch = trimmed.match(/\/invitacion\/([a-zA-Z0-9_-]{10,})/);
+  if (urlMatch?.[1]) {
+    return { mode: 'token', value: urlMatch[1] };
+  }
+
+  const normalizedCode = trimmed.replace(/[\s-]+/g, '').toUpperCase();
+  if (/^[A-Z0-9]{4,12}$/.test(normalizedCode)) {
+    return { mode: 'code', value: normalizedCode };
+  }
+
+  if (/^[a-fA-F0-9]{24,}$/.test(trimmed)) {
+    return { mode: 'token', value: trimmed };
+  }
+
+  return null;
+}
+
 export function hashInvitationToken(token: string): string {
   const secret = getRememberDeviceSecret();
   if (!secret) throw new Error('INVITATION_SECRET_NOT_CONFIGURED');
@@ -47,21 +78,30 @@ export interface StaffInvitationMessageInput {
   staffName: string;
   inviteUrl: string;
   shortCode: string;
+  downloadUrl?: string | null;
   phone?: string | null;
 }
 
 export function buildStaffInvitationMessage(input: StaffInvitationMessageInput): string {
-  return [
+  const formattedCode = formatShortInviteCode(input.shortCode);
+  const lines = [
     `Hola ${input.staffName} 👋`,
     '',
-    `Te invité a unirte al equipo de *${input.businessName}* en NovaCita para manejar tus citas directo desde el celular.`,
+    `Te invité a unirte al equipo de *${input.businessName}* en *NovaCita* (gratis para ti, va cubierto por el local).`,
     '',
-    `Toca este enlace para activar tu cuenta:`,
+    `Opción 1 — Entra directo por este enlace:`,
     input.inviteUrl,
     '',
-    `Código de acceso: ${input.shortCode}`,
-    `(Válido por ${INVITATION_TTL_HOURS} horas)`,
-  ].join('\n');
+    `Opción 2 — Si ya descargaste la app NovaCita:`,
+    `Abre la app → toca *"Unirme a una barbería"* y escribe el código: *${formattedCode}* (${input.shortCode})`,
+  ];
+
+  if (input.downloadUrl) {
+    lines.push('', `Descarga la app aquí:`, input.downloadUrl);
+  }
+
+  lines.push('', `(Invitación válida por ${INVITATION_TTL_HOURS} horas)`);
+  return lines.join('\n');
 }
 
 export function buildStaffInvitationWhatsAppUrl(input: StaffInvitationMessageInput): string {
