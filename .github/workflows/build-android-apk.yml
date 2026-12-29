@@ -62,12 +62,25 @@ jobs:
             "server": {
               "url": "${CAPACITOR_SERVER_URL}",
               "androidScheme": "https",
-              "cleartext": false
+              "cleartext": false,
+              "allowNavigation": [
+                "*.vercel.app",
+                "*.paypal.com",
+                "wa.me",
+                "api.whatsapp.com"
+              ]
             },
             "android": {
-              "backgroundColor": "#f8fafc"
+              "backgroundColor": "#f8fafc",
+              "allowMixedContent": false,
+              "captureInput": true
             },
             "plugins": {
+              "SplashScreen": {
+                "launchShowDuration": 900,
+                "backgroundColor": "#f8fafc",
+                "showSpinner": false
+              },
               "StatusBar": {
                 "style": "LIGHT",
                 "backgroundColor": "#f8fafc"
