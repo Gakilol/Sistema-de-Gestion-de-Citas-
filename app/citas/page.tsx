@@ -1,7 +1,8 @@
 'use client';
 
 import { authFetch } from '@/lib/api-client';
-import { useState, useEffect, useRef, useMemo, Suspense } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
+import { useAgendaCache } from '@/hooks/use-agenda-cache';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { UserRound, Plus, Edit, Trash2, X, MessageCircle, AlertTriangle, UserPlus } from 'lucide-react';
@@ -53,11 +54,9 @@ import { useAppointmentStatusSync } from '@/lib/appointments/use-appointment-sta
 import { clientMatchesQuery } from '@/lib/clients/client-normalization';
 
 function CitasContent() {
-  const [citas, setCitas]         = useState<CalendarAppointment[]>([]);
   const [servicios, setServicios] = useState<AppointmentServiceOption[]>([]);
   const [empleados, setEmpleados] = useState<CalendarEmployee[]>([]);
   const [clientesList, setClientesList] = useState<AppointmentClientOption[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [catalogosLoading, setCatalogosLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -76,6 +75,20 @@ function CitasContent() {
   // La agenda siempre parte de hoy. El formulario de creación conserva por
   // separado la regla operativa que puede proponer mañana después del cierre.
   const [selectedDateStr, setSelectedDateStr] = useState(getBusinessTodayString());
+
+  // Motor de caché mensual LRU (0 fetches al cambiar días dentro del mismo mes)
+  const {
+    citas,
+    isLoading,
+    isBackgroundSyncing,
+    fetchCitas,
+    updateCachedAppointment,
+  } = useAgendaCache({
+    vistaModo,
+    scope,
+    filtroEmpleado,
+    selectedDateStr,
+  });
   const [calendarReady, setCalendarReady] = useState(false);
   // The production page is static; dates must first render in the browser.
   useEffect(() => { setCalendarReady(true); }, []);
@@ -168,6 +181,7 @@ function CitasContent() {
   const [customOverlapReason, setCustomOverlapReason] = useState('');
 
   useEffect(() => {
+    if (vistaModo === 'agenda') return;
     if (showModal || showCrearCliente || showOverlapModal || showDeleteModal) {
       document.body.style.overflow = 'hidden';
     } else {
@@ -176,7 +190,7 @@ function CitasContent() {
     return () => {
       document.body.style.overflow = '';
     };
-  }, [showModal, showCrearCliente, showOverlapModal, showDeleteModal]);
+  }, [vistaModo, showModal, showCrearCliente, showOverlapModal, showDeleteModal]);
 
   // Ref para cerrar el buscador de clientes al hacer click fuera
 
@@ -237,53 +251,6 @@ function CitasContent() {
     };
   }, [clienteBusqueda, clienteDropdownOpen, showModal]);
 
-  const citasRequestRef = useRef(0);
-  const fetchCitas = async (scopeParam?: string, empParam?: string) => {
-    const requestId = ++citasRequestRef.current;
-    setIsLoading(true);
-    try {
-      const activeScope = scopeParam || scope;
-      const activeEmp = empParam !== undefined ? empParam : filtroEmpleado;
-      const params = new URLSearchParams({
-        scope: activeScope,
-        empleado_id: activeEmp,
-        limit: vistaModo === 'agenda' ? '500' : '100',
-      });
-      if (vistaModo === 'agenda') {
-        const [year, month] = selectedDateStr.split('-').map(Number);
-        const formatDate = (date: Date) => [
-          date.getFullYear(),
-          String(date.getMonth() + 1).padStart(2, '0'),
-          String(date.getDate()).padStart(2, '0'),
-        ].join('-');
-        const rangeStart = new Date(year, month - 1, 1);
-        const rangeEnd = new Date(year, month, 0);
-        rangeStart.setDate(rangeStart.getDate() - 7);
-        rangeEnd.setDate(rangeEnd.getDate() + 13);
-        params.set('from', formatDate(rangeStart));
-        params.set('to', formatDate(rangeEnd));
-      }
-      const loaded: CalendarAppointment[] = [];
-      let cursor: string | null = null;
-      do {
-        if (cursor) params.set('cursor', cursor);
-        const res = await authFetch(`/api/citas?${params.toString()}`);
-        const data = await res.json();
-        if (requestId !== citasRequestRef.current) return;
-        if (!res.ok) throw new Error(data.error || 'Error al obtener citas');
-        loaded.push(...(data.citas || []));
-        cursor = vistaModo === 'agenda' ? data.nextCursor : null;
-      } while (cursor);
-      setCitas(loaded);
-      setPage(1);
-    } catch (error: unknown) {
-      if (requestId === citasRequestRef.current) toast.error(getErrorMessage(error, 'Error al cargar citas'));
-    } finally {
-      if (requestId === citasRequestRef.current) setIsLoading(false);
-    }
-  };
-
-
   const fetchCatalogos = async () => {
     setCatalogosLoading(true);
     try {
@@ -310,7 +277,9 @@ function CitasContent() {
     }
   };
 
-  useAppointmentStatusSync(Boolean(user), () => fetchCitas(scope, filtroEmpleado));
+  useAppointmentStatusSync(Boolean(user), () => {
+    void fetchCitas(scope, filtroEmpleado);
+  });
 
   useEffect(() => {
     if (user?.rol === 'TECH_SUPPORT') {
@@ -318,11 +287,9 @@ function CitasContent() {
     }
   }, [user]);
 
-  // Carga reactiva de citas en base al scope y filtro de empleado
   useEffect(() => {
-    fetchCitas(scope, filtroEmpleado);
-  }, [scope, filtroEmpleado, selectedDateStr, vistaModo]);
-
+    setPage(1);
+  }, [citas]);
 
   useEffect(() => {
     fetchCatalogos();
@@ -333,7 +300,7 @@ function CitasContent() {
     setPage(1);
   };
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
     if (catalogosLoading) {
       toast.info('Cargando datos para la nueva cita');
       return;
@@ -364,7 +331,7 @@ function CitasContent() {
     setForzar(false);
     setEditingId(null);
     setShowModal(true);
-  };
+  }, [catalogosLoading, servicios, empleados, user]);
 
   const openedFromQueryRef = useRef(false);
   useEffect(() => {
@@ -372,9 +339,9 @@ function CitasContent() {
     openedFromQueryRef.current = true;
     openCreate();
     window.history.replaceState({}, '', window.location.pathname);
-  }, [catalogosLoading, searchParams]);
+  }, [catalogosLoading, searchParams, openCreate]);
 
-  const openCreateFromSlot = ({ date, time, empleadoId, durationMinutes }: { date: string; time: string; empleadoId: string; durationMinutes: number }) => {
+  const openCreateFromSlot = useCallback(({ date, time, empleadoId, durationMinutes }: { date: string; time: string; empleadoId: string; durationMinutes: number }) => {
     const activeServs = servicios.filter(s => s.activo);
     if (!activeServs.length || !empleados.length) {
       toast.error('Crea al menos un servicio y un empleado activos primero');
@@ -392,7 +359,7 @@ function CitasContent() {
     setForzar(false);
     setEditingId(null);
     setShowModal(true);
-  };
+  }, [servicios, empleados]);
 
   // ─── Crear cliente rápido inline (sin modal extra) ──────────────────────
   const handleQuickCreateClient = async ({
@@ -605,7 +572,11 @@ function CitasContent() {
       if (dateChanged) setSelectedDateStr(form.fecha);
       if (scopeChanged) setScope('all');
       if (employeeFilterChanged) setFiltroEmpleado('');
-      if (!dateChanged && !scopeChanged && !employeeFilterChanged) fetchCitas();
+      // Siempre invalidar caché mensual y recargar para que el nuevo registro o edición sea visible al instante
+      void fetchCitas(
+        scopeChanged ? 'all' : scope,
+        employeeFilterChanged ? '' : filtroEmpleado,
+      );
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, 'Error al guardar'));
     } finally {
@@ -616,7 +587,7 @@ function CitasContent() {
   const changeEstado = async (id: string, estado: string) => {
     const prevCita = citas.find((c) => c.id === id);
     const prevEstado = prevCita?.estado;
-    setCitas((prev) => prev.map((c) => (c.id === id ? { ...c, estado } : c)));
+    updateCachedAppointment(id, (c) => ({ ...c, estado }));
     setCitaResumen((prev) => (prev && prev.id === id ? { ...prev, estado } : prev));
     try {
       const res = await authFetch(`/api/citas/${id}`, {
@@ -679,7 +650,7 @@ function CitasContent() {
   };
 
   // openEdit también resetea estado de forzar
-  const openEdit = (c: CalendarAppointment) => {
+  const openEdit = useCallback((c: CalendarAppointment) => {
     const ids = Array.isArray(c.citaServicios) && c.citaServicios.length > 0
       ? c.citaServicios.map((appointmentService) => appointmentService.servicio_id)
       : (c.servicio_id ? [c.servicio_id] : []);
@@ -707,10 +678,14 @@ function CitasContent() {
     setForzar(false);
     setEditingId(c.id);
     setShowModal(true);
-  };
+  }, []);
+
+  const handleViewCita = useCallback((cita: CalendarAppointment) => {
+    setCitaResumen(cita);
+  }, []);
 
   // ─── Mover / Redimensionar cita desde el calendario (Drag & Drop / Resize) ──
-  const handleMoveCita = async (params: {
+  const handleMoveCita = useCallback(async (params: {
     citaId: string;
     fecha: string;
     hora: string;
@@ -782,18 +757,15 @@ function CitasContent() {
         toast.warning(data.warning, { duration: 8000 });
       }
 
-      // Actualizar cita en el estado local con los datos reales del servidor
-      setCitas(prev => prev.map(c => {
-        if (c.id !== citaId) return c;
-        return {
-          ...c,
-          hora: data.cita?.hora ?? hora,
-          duracion: data.cita?.duracion ?? duracion,
-          empleado_id: data.cita?.empleado_id ?? empleadoId,
-          updated_at: data.cita?.updated_at ?? c.updated_at,
-          // Actualizar la fecha como ISO string con la nueva fecha
-          fecha: data.cita?.fecha ?? c.fecha,
-        };
+      // Actualizar cita en el estado local y caché mensual con los datos reales del servidor
+      updateCachedAppointment(citaId, (c) => ({
+        ...c,
+        hora: data.cita?.hora ?? hora,
+        duracion: data.cita?.duracion ?? duracion,
+        empleado_id: data.cita?.empleado_id ?? empleadoId,
+        updated_at: data.cita?.updated_at ?? c.updated_at,
+        // Actualizar la fecha como ISO string con la nueva fecha
+        fecha: data.cita?.fecha ?? c.fecha,
       }));
 
       // Limpiar el override optimista ya que el estado real fue confirmado
@@ -813,7 +785,7 @@ function CitasContent() {
       toast.error('Error de conexión al actualizar la cita');
       return { error: getErrorMessage(error, 'Error de conexión al actualizar la cita') };
     }
-  };
+  }, [citas, localCitaOverrides, fetchCitas, updateCachedAppointment]);
 
   const filteredAndSortedCitas = useMemo(() => {
     let result = [...citas];
@@ -892,12 +864,12 @@ function CitasContent() {
   const totalPages = Math.ceil(filteredAndSortedCitas.length / APPOINTMENTS_PER_PAGE);
   const paginated  = filteredAndSortedCitas.slice((page - 1) * APPOINTMENTS_PER_PAGE, page * APPOINTMENTS_PER_PAGE);
 
-  const handleScopeChange = (nextScope: AppointmentWorkspaceScope) => {
+  const handleScopeChange = useCallback((nextScope: AppointmentWorkspaceScope) => {
     setScope(nextScope);
     setFiltroEmpleado('');
-  };
+  }, []);
 
-  const renderAgendaNavigation = (compact = false) => (
+  const renderAgendaNavigation = useCallback((compact = false) => (
     <div className={cn('flex min-w-0 items-center gap-2', compact ? 'shrink-0' : 'flex-wrap')}>
       {!compact && (
         <Link href="/asistente" className="inline-flex min-h-9 shrink-0 items-center rounded-lg px-2.5 text-xs font-semibold text-primary hover:bg-primary/10">
@@ -913,6 +885,11 @@ function CitasContent() {
         onScopeChange={handleScopeChange}
       />
     </div>
+  ), [vistaModo, scope, canSeeAll, handleScopeChange]);
+
+  const compactAgendaToolbar = useMemo(
+    () => renderAgendaNavigation(true),
+    [renderAgendaNavigation],
   );
 
   const mainContent = (
@@ -1365,16 +1342,21 @@ function CitasContent() {
                 scope={scope}
                 user={user}
                 onEditCita={openEdit}
-                onViewCita={(cita) => setCitaResumen(cita)}
+                onViewCita={handleViewCita}
                 onSlotClick={openCreateFromSlot}
                 onMoveCita={handleMoveCita}
                 localCitaOverrides={localCitaOverrides}
                 selectedDateStr={selectedDateStr}
                 setSelectedDateStr={setSelectedDateStr}
                 onCreateCita={openCreate}
-                mobileToolbar={renderAgendaNavigation(true)}
+                mobileToolbar={compactAgendaToolbar}
                 isLoading={isLoading}
+                isBackgroundSyncing={isBackgroundSyncing}
                 isModalOpen={showModal}
+                workspaceView={vistaModo}
+                onWorkspaceViewChange={setVistaModo}
+                canSeeAll={canSeeAll}
+                onScopeChange={handleScopeChange}
               />
             </div>
           )}

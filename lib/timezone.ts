@@ -4,6 +4,55 @@
 
 export const BUSINESS_TIMEZONE = 'America/Costa_Rica';
 
+// Instancias cacheadas de Intl.DateTimeFormat a nivel de módulo para evitar
+// asignaciones repetitivas en bucles de render del calendario móvil.
+const UTC_SHORT_DATE_FORMATTER = new Intl.DateTimeFormat('es-CR', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+const UTC_LONG_DATE_FORMATTER = new Intl.DateTimeFormat('es-CR', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+const BUSINESS_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: BUSINESS_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const BUSINESS_TIME_24_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: BUSINESS_TIMEZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+const BUSINESS_TIME_NUMERIC_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: BUSINESS_TIMEZONE,
+  hour: 'numeric',
+  minute: 'numeric',
+  hour12: false,
+});
+
+const BUSINESS_WALL_CLOCK_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: BUSINESS_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
 /**
  * Formatea una fecha de base de datos (tipo @db.Date, que Prisma entrega como UTC medianoche)
  * en un string legible en español costarricense ('es-CR'), sin sufrir corrupciones por huso horario local.
@@ -11,15 +60,10 @@ export const BUSINESS_TIMEZONE = 'America/Costa_Rica';
 export function formatDBDate(date: Date | string | null | undefined): string {
   if (!date) return '';
   const d = typeof date === 'string' ? new Date(date) : date;
-  
+
   // Forzar que el formateo ocurra en UTC para evitar desfases debido a la conversión local
-  const formatted = d.toLocaleDateString('es-CR', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC'
-  });
-  
+  const formatted = UTC_SHORT_DATE_FORMATTER.format(d);
+
   // Reemplazar puntos de abreviatura si los hay
   return formatted.replace(/\./g, '');
 }
@@ -30,14 +74,8 @@ export function formatDBDate(date: Date | string | null | undefined): string {
 export function formatDBDateLong(date: Date | string | null | undefined): string {
   if (!date) return '';
   const d = typeof date === 'string' ? new Date(date) : date;
-  
-  return d.toLocaleDateString('es-CR', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC'
-  });
+
+  return UTC_LONG_DATE_FORMATTER.format(d);
 }
 
 /**
@@ -45,14 +83,7 @@ export function formatDBDateLong(date: Date | string | null | undefined): string
  * Esto evita usar la fecha del sistema local del navegador o de los servidores de Vercel.
  */
 export function getBusinessTodayString(): string {
-  const d = new Date();
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  });
-  const parts = formatter.formatToParts(d);
+  const parts = BUSINESS_DATE_FORMATTER.formatToParts(new Date());
   const year = parts.find(p => p.type === 'year')?.value;
   const month = parts.find(p => p.type === 'month')?.value;
   const day = parts.find(p => p.type === 'day')?.value;
@@ -76,14 +107,7 @@ export function getBusinessTomorrowString(): string {
  * Retorna la hora actual en la zona horaria del negocio en formato de 24 horas 'HH:MM'.
  */
 export function getBusinessNowTime(): string {
-  const d = new Date();
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  });
-  return formatter.format(d);
+  return BUSINESS_TIME_24_FORMATTER.format(new Date());
 }
 
 /**
@@ -108,14 +132,9 @@ export function isValidBusinessDateString(value: string): boolean {
 /** Inicio de un día de calendario del negocio como instante UTC real. */
 export function getBusinessDayStartUTC(dateString: string): Date {
   const wallTime = parseLocalDateToUTC(dateString).getTime();
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  });
   let candidate = wallTime;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const parts = formatter.formatToParts(new Date(candidate));
+    const parts = BUSINESS_WALL_CLOCK_FORMATTER.formatToParts(new Date(candidate));
     const value = (type: string) => Number(parts.find(part => part.type === type)?.value);
     const actualWallTime = Date.UTC(value('year'), value('month') - 1, value('day'), value('hour'), value('minute'), value('second'));
     candidate += wallTime - actualWallTime;
@@ -130,42 +149,26 @@ export function getBusinessDayStartUTC(dateString: string): Date {
  */
 export function getDefaultBookingDate(): string {
   const d = new Date();
-  
-  // Obtener la hora actual en Costa Rica (formato 24h)
-  const formatterTime = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    hour: 'numeric',
-    minute: 'numeric',
-    hour12: false
-  });
-  
-  const timeStr = formatterTime.format(d);
+  const timeStr = BUSINESS_TIME_NUMERIC_FORMATTER.format(d);
   const [hour, minute] = timeStr.split(':').map(Number);
-  
-  // Obtener la fecha de hoy en Costa Rica
-  const formatterDate = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  });
-  const parts = formatterDate.formatToParts(d);
+
+  const parts = BUSINESS_DATE_FORMATTER.formatToParts(d);
   const year = Number(parts.find(p => p.type === 'year')?.value);
   const month = Number(parts.find(p => p.type === 'month')?.value);
   const day = Number(parts.find(p => p.type === 'day')?.value);
-  
+
   // Crear fecha base en UTC usando el año, mes y día de Costa Rica
   const dateCR = new Date(Date.UTC(year, month - 1, day));
-  
+
   // Si son las 6:30 PM o más tarde, se suma un día
   if (hour > 18 || (hour === 18 && minute >= 30)) {
     dateCR.setUTCDate(dateCR.getUTCDate() + 1);
   }
-  
+
   const nextYear = dateCR.getUTCFullYear();
   const nextMonth = String(dateCR.getUTCMonth() + 1).padStart(2, '0');
   const nextDay = String(dateCR.getUTCDate()).padStart(2, '0');
-  
+
   return `${nextYear}-${nextMonth}-${nextDay}`;
 }
 
@@ -189,38 +192,18 @@ export function getDefaultBookingDate(): string {
  * @param now  Fecha de referencia para tests (simula "la hora actual").
  *             En producción se omite; se usa `new Date()` automáticamente.
  * @returns    String "YYYY-MM-DD" con la fecha predeterminada.
- *
- * @example
- *   // Producción (sin argumento):
- *   getDefaultAgendaDate()           // e.g. "2025-07-15"
- *
- *   // Test simulado (18:30 exacto en CR → mañana):
- *   getDefaultAgendaDate(new Date('2025-07-15T00:30:00Z'))  // "2025-07-16"
- *   // (2025-07-15T00:30 UTC = 2025-07-14T18:30 CR)
  */
 export function getDefaultAgendaDate(now?: Date): string {
   const d = now ?? new Date();
 
   // ── 1. Obtener hora actual en Costa Rica (formato 24 h) ──────────────────
-  const formatterTime = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    hour: 'numeric',
-    minute: 'numeric',
-    hour12: false,
-  });
-  const timeStr = formatterTime.format(d);
+  const timeStr = BUSINESS_TIME_NUMERIC_FORMATTER.format(d);
   // Intl puede devolver "24:xx" a medianoche en algunos entornos; normalizamos
   const [hourRaw, minute] = timeStr.split(':').map(Number);
   const hour = hourRaw === 24 ? 0 : hourRaw;
 
   // ── 2. Obtener la fecha de hoy en Costa Rica ─────────────────────────────
-  const formatterDate = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  const parts = formatterDate.formatToParts(d);
+  const parts = BUSINESS_DATE_FORMATTER.formatToParts(d);
   const year  = Number(parts.find(p => p.type === 'year')?.value);
   const month = Number(parts.find(p => p.type === 'month')?.value);
   const day   = Number(parts.find(p => p.type === 'day')?.value);

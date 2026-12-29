@@ -1,11 +1,14 @@
 import { WeekStrip } from './WeekStrip';
 import { AgendaViewSheet, CALENDAR_VIEWS, type CalendarView } from './FloatingViewBar';
 import { MonthCalendar } from './MonthCalendar';
-import { useState, useMemo, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
+import { MobileAgendaHeader } from './MobileAgendaHeader';
+import { memo, useState, useMemo, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Clock, User, Scissors, Plus, AlertTriangle, GripVertical, Undo2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { getBusinessNowTime, getBusinessTodayString } from '@/lib/timezone';
+import { indexAppointmentsByDay } from '@/lib/appointments/agenda-cache-utils';
+import { useIsMobile } from '@/hooks/use-mobile';
 import {
   HORA_INICIO,
   HORA_FIN,
@@ -47,7 +50,7 @@ const DIAS_SEMANA_ABR = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
 const CALENDAR_VIEW_STORAGE_KEY = 'novacita_calendar_view';
 
-export function AppointmentCalendar({
+export const AppointmentCalendar = memo(function AppointmentCalendar({
   citas,
   empleados,
   filtroEmpleado,
@@ -65,11 +68,31 @@ export function AppointmentCalendar({
   onCreateCita,
   mobileToolbar,
   isLoading = false,
+  isBackgroundSyncing = false,
   isModalOpen,
+  onWorkspaceViewChange,
+  canSeeAll = false,
+  onScopeChange,
+  onOpenMobileMenu,
 }: AppointmentCalendarProps) {
-  const [vista, setVista] = useState<CalendarView>('semana');
+  const isMobile = useIsMobile();
+  const [vista, setVista] = useState<CalendarView>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY);
+        if (saved === 'dia' || saved === '3dias' || saved === 'semana' || saved === 'mes' || saved === 'calendario') {
+          return saved;
+        }
+      } catch {}
+      // Decision 1.A: en móvil arranca en Vista Mes por defecto; en escritorio en Semana.
+      if (window.innerWidth < 768) return 'mes';
+    }
+    return 'semana';
+  });
   const [viewSheetOpen, setViewSheetOpen] = useState(false);
   const [showNowJump, setShowNowJump] = useState(false);
+  const showNowJumpRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
   const [businessNow, setBusinessNow] = useState('');
   const [hoveredSlot, setHoveredSlot] = useState<{ dayStr: string; empleadoId: string; top: number; timeLabel: string } | null>(null);
   const [provisionalSlot, setProvisionalSlot] = useState<ProvisionalSlot | null>(null);
@@ -389,40 +412,28 @@ export function AppointmentCalendar({
     return lista;
   }, []);
 
-  // Filtrar citas para los días a mostrar, aplicando overrides locales optimistas
-  const citasConOverrides = useMemo(() => {
-    return citas.map(cita => {
-      const override = localCitaOverrides[cita.id];
-      if (!override) return cita;
-      return {
-        ...cita,
-        hora: override.hora ?? cita.hora,
-        duracion: override.duracion ?? cita.duracion,
-        empleado_id: override.empleado_id ?? cita.empleado_id,
-        // La fecha es un objeto Date en la BD, mantenemos la original
-        // pero para comparación usamos override.fecha si existe
-        _overrideFecha: override.fecha,
-      };
-    });
-  }, [citas, localCitaOverrides]);
+  const todayStr = useMemo(() => getBusinessTodayString(), [businessNow]);
 
+  const allowedEmployeeIds = useMemo(
+    () => new Set(empleadosColumnas.map((e) => e.id)),
+    [empleadosColumnas],
+  );
+
+  // Pre-indexar en una sola pasada O(N) para Mes, WeekStrip y grilla horaria (evita .filter x 42 celdas)
+  const { byDay: indexedByDay, countsByDay: appointmentCountsByDate } = useMemo(
+    () => indexAppointmentsByDay(citas, localCitaOverrides, allowedEmployeeIds),
+    [citas, localCitaOverrides, allowedEmployeeIds],
+  );
+
+  // Citas filtradas para los días visibles en el timeline
   const citasPorDia = useMemo(() => {
     const mapa: Record<string, CalendarAppointment[]> = {};
     diasAMostrar.forEach((dia) => {
       const diaStr = formatCalendarDate(dia);
-      mapa[diaStr] = [];
+      mapa[diaStr] = indexedByDay[diaStr] || [];
     });
-
-    citasConOverrides.forEach((cita) => {
-      // Si la cita tiene override de fecha, usar ese
-      const fechaStr = cita._overrideFecha || getAppointmentDateString(cita.fecha);
-      if (mapa[fechaStr]) {
-        mapa[fechaStr].push(cita);
-      }
-    });
-
     return mapa;
-  }, [citasConOverrides, diasAMostrar]);
+  }, [indexedByDay, diasAMostrar]);
 
   // Algoritmo de posicionamiento de bloques superpuestos (Google Calendar)
   const procesarCitasDia = useCallback((citasDia: CalendarAppointment[]) => {
@@ -505,31 +516,19 @@ export function AppointmentCalendar({
     return isUnifiedWeekMode ? '826px' : `${Math.max(760, totalSubColumnas * 112)}px`;
   }, [vista, totalSubColumnas, isUnifiedWeekMode]);
 
-  const appointmentCountsByDate = useMemo(() => {
-    const counts: Record<string, number> = {};
-    citasConOverrides.forEach((cita) => {
-      if (cita.estado === 'CANCELADA') return;
-      if (empleadosColumnas.length > 0 && !empleadosColumnas.some((e) => e.id === cita.empleado_id)) {
-        return;
-      }
-      const key = cita._overrideFecha || getAppointmentDateString(cita.fecha);
-      counts[key] = (counts[key] || 0) + 1;
-    });
-    return counts;
-  }, [citasConOverrides, empleadosColumnas]);
-
   const appointmentCountsByEmployee = useMemo(() => {
     const counts: Record<string, number> = {};
-    const visibleDays = new Set(diasAMostrar.map((d) => formatCalendarDate(d)));
-    citasConOverrides.forEach((cita) => {
-      if (cita.estado === 'CANCELADA') return;
-      const key = cita._overrideFecha || getAppointmentDateString(cita.fecha);
-      if (visibleDays.has(key)) {
+    for (const dia of diasAMostrar) {
+      const key = formatCalendarDate(dia);
+      const dayCitas = indexedByDay[key];
+      if (!dayCitas) continue;
+      for (const cita of dayCitas) {
+        if (cita.estado === 'CANCELADA') continue;
         counts[cita.empleado_id] = (counts[cita.empleado_id] || 0) + 1;
       }
-    });
+    }
     return counts;
-  }, [citasConOverrides, diasAMostrar]);
+  }, [indexedByDay, diasAMostrar]);
 
   const defaultSlotEmpleadoId = useMemo(() => {
     if (activeMobileEmpId !== 'all') return activeMobileEmpId;
@@ -544,12 +543,16 @@ export function AppointmentCalendar({
     } catch {}
   }, []);
 
-  // Conserva la preferencia explícita; la primera visita arranca en Semana limpia.
+  // Sincroniza preferencia guardada al hidratar (evita mismatch SSR y respeta 1.A en móvil).
   useEffect(() => {
-    const saved = localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY);
-    if (saved === 'dia' || saved === '3dias' || saved === 'semana' || saved === 'mes' || saved === 'calendario') {
-      setVista(saved);
-    }
+    try {
+      const saved = localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY);
+      if (saved === 'dia' || saved === '3dias' || saved === 'semana' || saved === 'mes' || saved === 'calendario') {
+        setVista(saved);
+      } else if (window.innerWidth < 768) {
+        setVista('mes');
+      }
+    } catch {}
   }, []);
 
   const currentTimePosition = useMemo(() => {
@@ -562,6 +565,7 @@ export function AppointmentCalendar({
   }, [businessNow, hourHeight]);
 
   useEffect(() => {
+    if (vista === 'mes' || vista === 'calendario') return;
     if (hasInitialScrollRef.current) return;
     const frame = requestAnimationFrame(() => {
       if (!scrollContainerRef.current) return;
@@ -569,23 +573,37 @@ export function AppointmentCalendar({
       hasInitialScrollRef.current = true;
     });
     return () => cancelAnimationFrame(frame);
-  }, [hourHeight]);
+  }, [hourHeight, vista]);
 
   const isTodayInView = useMemo(
-    () => diasAMostrar.some((day) => formatCalendarDate(day) === getBusinessTodayString()),
-    [diasAMostrar],
+    () => diasAMostrar.some((day) => formatCalendarDate(day) === todayStr),
+    [diasAMostrar, todayStr],
   );
 
   const handleGridScroll = useCallback(() => {
-    const container = scrollContainerRef.current;
-    if (!container || !isTodayInView || currentTimePosition === null) {
-      setShowNowJump(false);
-      return;
-    }
-    const viewTop = container.scrollTop;
-    const viewBottom = viewTop + container.clientHeight;
-    setShowNowJump(currentTimePosition < viewTop - 60 || currentTimePosition > viewBottom + 60);
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const container = scrollContainerRef.current;
+      const shouldShow = Boolean(
+        container &&
+        isTodayInView &&
+        currentTimePosition !== null &&
+        (currentTimePosition < container.scrollTop - 60 ||
+          currentTimePosition > container.scrollTop + container.clientHeight + 60),
+      );
+      if (showNowJumpRef.current !== shouldShow) {
+        showNowJumpRef.current = shouldShow;
+        setShowNowJump(shouldShow);
+      }
+    });
   }, [isTodayInView, currentTimePosition]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
 
   const scrollToNow = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -854,6 +872,43 @@ export function AppointmentCalendar({
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    let pinchMoveAttached = false;
+
+    const onPinchTouchMove = (e: TouchEvent) => {
+      if (e.touches.length < 2 || !pinchRef.current.active) return;
+      if (e.cancelable) e.preventDefault();
+
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const currentDist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      if (pinchRef.current.initialDist <= 0) return;
+
+      const scale = currentDist / pinchRef.current.initialDist;
+      const targetHeight = Math.min(
+        MAX_HOUR_HEIGHT,
+        Math.max(MIN_HOUR_HEIGHT, Math.round(pinchRef.current.initialHourHeight * scale))
+      );
+
+      if (targetHeight !== hourHeight) {
+        requestAnimationFrame(() => {
+          const ratio = targetHeight / pinchRef.current.initialHourHeight;
+          const newMidYInGrid = pinchRef.current.midYInGrid * ratio;
+          const newScrollTop = Math.max(0, newMidYInGrid - pinchRef.current.midYInContainer);
+
+          updateHourHeight(targetHeight);
+          if (container) {
+            container.scrollTop = newScrollTop;
+          }
+        });
+      }
+    };
+
+    const detachPinchMove = () => {
+      if (!pinchMoveAttached) return;
+      container.removeEventListener('touchmove', onPinchTouchMove);
+      pinchMoveAttached = false;
+    };
+
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length >= 2) {
         // Al iniciar pellizco con 2 dedos, cancelar selecciones/movimientos incompletos
@@ -876,11 +931,20 @@ export function AppointmentCalendar({
           midYInGrid,
           midYInContainer,
         };
+
+        if (!pinchMoveAttached) {
+          container.addEventListener('touchmove', onPinchTouchMove, { passive: false });
+          pinchMoveAttached = true;
+        }
       }
     };
 
-    const onTouchMove = (e: TouchEvent) => {
-      if (moveRef.current.active || resizeRef.current.active || provisionalDragRef.current.active) dateSwipeStartRef.current = null;
+    // Listener 100% pasivo para scroll de 1 dedo (nunca bloquea el hilo compositor en Android/iOS)
+    const onPassiveTouchMove = (e: TouchEvent) => {
+      if (moveRef.current.active || resizeRef.current.active || provisionalDragRef.current.active) {
+        dateSwipeStartRef.current = null;
+        return;
+      }
       const origin = dateSwipeStartRef.current;
       if (origin && e.touches.length === 1) {
         const dx = e.touches[0].clientX - origin.x;
@@ -888,38 +952,8 @@ export function AppointmentCalendar({
         if (Math.abs(dy) > TOUCH_MOVE_THRESHOLD && Math.abs(dy) >= Math.abs(dx)) {
           dateSwipeStartRef.current = null;
         } else if (Math.abs(dx) > TOUCH_MOVE_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.35) {
-          // Pan through the visible days/professionals; navigate only at an edge.
-          if (getCalendarSwipeOffset(origin, e.touches[0].clientX, e.touches[0].clientY, 1, TOUCH_MOVE_THRESHOLD) && e.cancelable) e.preventDefault();
-          cancelDrag();
-          cancelMove();
-        }
-      }
-      if (e.touches.length >= 2 && pinchRef.current.active) {
-        // Prevenir el zoom completo del navegador a nivel de viewport
-        if (e.cancelable) e.preventDefault();
-
-        const t1 = e.touches[0];
-        const t2 = e.touches[1];
-        const currentDist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
-        if (pinchRef.current.initialDist <= 0) return;
-
-        const scale = currentDist / pinchRef.current.initialDist;
-        const targetHeight = Math.min(
-          MAX_HOUR_HEIGHT,
-          Math.max(MIN_HOUR_HEIGHT, Math.round(pinchRef.current.initialHourHeight * scale))
-        );
-
-        if (targetHeight !== hourHeight) {
-          requestAnimationFrame(() => {
-            const ratio = targetHeight / pinchRef.current.initialHourHeight;
-            const newMidYInGrid = pinchRef.current.midYInGrid * ratio;
-            const newScrollTop = Math.max(0, newMidYInGrid - pinchRef.current.midYInContainer);
-
-            updateHourHeight(targetHeight);
-            if (container) {
-              container.scrollTop = newScrollTop;
-            }
-          });
+          if (longPressPendingRef.current || provisionalDragRef.current.pending) cancelDrag();
+          if (moveRef.current.pending) cancelMove();
         }
       }
     };
@@ -927,17 +961,19 @@ export function AppointmentCalendar({
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2 && pinchRef.current.active) {
         pinchRef.current.active = false;
+        detachPinchMove();
       }
     };
 
     container.addEventListener('touchstart', onTouchStart, { passive: true });
-    container.addEventListener('touchmove', onTouchMove, { passive: false });
+    container.addEventListener('touchmove', onPassiveTouchMove, { passive: true });
     container.addEventListener('touchend', onTouchEnd, { passive: true });
     container.addEventListener('touchcancel', onTouchEnd, { passive: true });
 
     return () => {
+      detachPinchMove();
       container.removeEventListener('touchstart', onTouchStart);
-      container.removeEventListener('touchmove', onTouchMove);
+      container.removeEventListener('touchmove', onPassiveTouchMove);
       container.removeEventListener('touchend', onTouchEnd);
       container.removeEventListener('touchcancel', onTouchEnd);
     };
@@ -1042,8 +1078,8 @@ export function AppointmentCalendar({
     if (e.pointerType === 'mouse') {
       mousePendingRef.current = true;
       try { colEl.setPointerCapture(e.pointerId); } catch {}
-    } else {
-      // Touch o Pen: Iniciar temporizador de long press
+    } else if (!isMobile) {
+      // Tablet/Pen fuera de móvil compacto: long-press para selección de rango
       longPressPendingRef.current = true;
       longPressTimerRef.current = setTimeout(() => {
         if (!longPressPendingRef.current) return;
@@ -1066,10 +1102,13 @@ export function AppointmentCalendar({
           isOverlap,
         });
       }, TOUCH_LONG_PRESS_MS);
+    } else {
+      // En móvil: tap limpio sin long-press que bloquee el scroll vertical
+      longPressPendingRef.current = true;
     }
 
     setHoveredSlot(null);
-  }, [cancelDrag, citasPorDia]);
+  }, [cancelDrag, citasPorDia, hourHeight, isMobile, isStateIdleOr]);
 
   const handlePointerMove = useCallback((
     e: React.PointerEvent<HTMLDivElement>,
@@ -1078,7 +1117,7 @@ export function AppointmentCalendar({
   ) => {
     const pDrag = provisionalDragRef.current;
 
-    // ── Hover guide (cuando no hay drag activo ni slot provisional) ──
+    // ── Hover guide (SOLO mouse; en táctil jamás dispara getBoundingClientRect ni re-renders) ──
     if (
       !pDrag.active &&
       !longPressPendingRef.current &&
@@ -1086,6 +1125,7 @@ export function AppointmentCalendar({
       !moveRef.current.active &&
       !resizeRef.current.active
     ) {
+      if (e.pointerType !== 'mouse') return;
       if (
         (e.target as HTMLElement).closest('.booking-card') ||
         (e.target as HTMLElement).closest('.provisional-card')
@@ -1860,13 +1900,65 @@ export function AppointmentCalendar({
 
   const currentViewLabel = CALENDAR_VIEWS.find((v) => v.id === vista)?.label || 'Semana';
   const currentMonthLabel = fechaBase.toLocaleDateString('es', { month: 'long', year: 'numeric' });
-  const isTodaySelected = selectedDateStr === getBusinessTodayString();
+  const todayDate = useMemo(() => parseCalendarDate(todayStr), [todayStr]);
+  const todayDayNumber = todayDate.getDate();
+  const mobileMonthTitle = useMemo(() => {
+    const sameYear = fechaBase.getFullYear() === todayDate.getFullYear();
+    return sameYear
+      ? fechaBase.toLocaleDateString('es', { month: 'long' })
+      : fechaBase.toLocaleDateString('es', { month: 'long', year: 'numeric' });
+  }, [fechaBase, todayDate]);
+  const isTodaySelected = selectedDateStr === todayStr;
+  const isMonthMode = vista === 'mes' || vista === 'calendario';
+  const isCompactMobileDay = isMobile && vista === 'dia' && empleadosColumnas.length <= 1;
+
+  const handleOpenMobileMenu = useCallback(() => {
+    if (onOpenMobileMenu) {
+      onOpenMobileMenu();
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('novacita:open-mobile-menu'));
+    }
+  }, [onOpenMobileMenu]);
+
+  const handleBackToMonth = useCallback(() => {
+    updateCalendarView('mes');
+  }, [updateCalendarView]);
+
+  const handleShowDayFromMonth = useCallback(
+    (date: string) => {
+      setSelectedDateStr(date);
+      updateCalendarView('dia');
+    },
+    [setSelectedDateStr, updateCalendarView],
+  );
+
+  const handleJumpToday = useCallback(() => {
+    setSelectedDateStr(todayStr);
+  }, [setSelectedDateStr, todayStr]);
 
   return (
     <div className="agenda-calendar relative flex min-h-0 flex-1 select-none flex-col overflow-hidden">
       <div className="agenda-calendar-controls">
-        {/* Fila 1: Cabecera unificada con Mes/Año, Hoy y selector de vista */}
-        <div className="agenda-unified-bar">
+        {/* Cabecera móvil única ultra-limpia (<= 48px) estilo Google/Apple Calendar */}
+        <MobileAgendaHeader
+          vista={vista}
+          monthTitle={mobileMonthTitle}
+          currentViewLabel={currentViewLabel}
+          todayDayNumber={todayDayNumber}
+          isTodaySelected={isTodaySelected}
+          isBackgroundSyncing={isBackgroundSyncing}
+          onOpenMenu={handleOpenMobileMenu}
+          onBackToMonth={handleBackToMonth}
+          onOpenViewSheet={() => setViewSheetOpen(true)}
+          onJumpToday={handleJumpToday}
+          onSelectView={updateCalendarView}
+          onSwitchToList={onWorkspaceViewChange ? () => onWorkspaceViewChange('lista') : undefined}
+        />
+
+        {/* Escritorio: Fila 1 — Mes/Año, Hoy y flechas */}
+        <div className="agenda-unified-bar hidden lg:flex">
           <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
@@ -1880,7 +1972,7 @@ export function AppointmentCalendar({
             {!isTodaySelected && (
               <button
                 type="button"
-                onClick={() => setSelectedDateStr(getBusinessTodayString())}
+                onClick={handleJumpToday}
                 className="h-7 min-h-7 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-[11px] font-bold text-foreground transition-colors hover:bg-primary/20"
               >
                 Hoy
@@ -1908,19 +2000,29 @@ export function AppointmentCalendar({
           </div>
         </div>
 
-        {/* Fila 2: Franja semanal con puntos indicadores */}
-        <WeekStrip
-          selectedDate={selectedDateStr}
-          onDaySelect={setSelectedDateStr}
-          appointmentCountsByDate={appointmentCountsByDate}
-        />
+        {/* Franja semanal: oculta en Vista Mes móvil (evita duplicar la grilla mensual) */}
+        {!isMonthMode && (
+          <WeekStrip
+            selectedDate={selectedDateStr}
+            todayStr={todayStr}
+            onDaySelect={setSelectedDateStr}
+            appointmentCountsByDate={appointmentCountsByDate}
+          />
+        )}
 
-        {/* Fila 3: Modo + Alcance + Vistas rápidas */}
-        <div className="agenda-tabs-row">
+        {/* Escritorio: Fila de modo + alcance + vistas rápidas */}
+        <div className="agenda-tabs-row hidden lg:flex">
           {mobileToolbar}
           <span className="agenda-tabs-divider" aria-hidden="true">|</span>
           <div className="agenda-workspace-tabs" role="group" aria-label="Vista del calendario">
-            {([{ id: 'semana', label: 'Sem' }, { id: 'dia', label: 'Día' }, { id: '3dias', label: '3D' }] as const).map((tab) => (
+            {(
+              [
+                { id: 'mes', label: 'Mes' },
+                { id: 'semana', label: 'Sem' },
+                { id: 'dia', label: 'Día' },
+                { id: '3dias', label: '3D' },
+              ] as const
+            ).map((tab) => (
               <button
                 type="button"
                 key={tab.id}
@@ -1933,8 +2035,8 @@ export function AppointmentCalendar({
           </div>
         </div>
 
-        {/* Fila 4: Chips de equipo con avatares y contador (se oculta si solo hay 1 profesional) */}
-        {empleadosBase.length > 1 && (
+        {/* Chips de equipo estilo Booksy: solo visibles cuando hay > 1 profesional (y en Vista Día/3D/Sem) */}
+        {empleadosBase.length > 1 && (!isMobile || !isMonthMode) && (
           <div className="agenda-chips-row">
             <div className="agenda-employee-chips" role="group" aria-label="Filtrar profesionales">
               <button
@@ -1987,23 +2089,20 @@ export function AppointmentCalendar({
         )}
       </div>
 
-      {(vista === 'mes' || vista === 'calendario') && (
+      {isMonthMode && (
         <MonthCalendar
           selectedDate={selectedDateStr}
+          todayStr={todayStr}
           overview={vista === 'calendario'}
-          appointments={citasConOverrides.filter((c) =>
-            empleadosColumnas.some((e) => e.id === c.empleado_id),
-          )}
+          isMobile={isMobile}
+          appointmentsByDay={indexedByDay}
           onSelect={setSelectedDateStr}
-          onShowDay={(date) => {
-            setSelectedDateStr(date);
-            updateCalendarView('dia');
-          }}
+          onShowDay={handleShowDayFromMonth}
           onOpen={onViewCita || onEditCita}
         />
       )}
 
-      <div className={cn('agenda-time-workspace', (vista === 'mes' || vista === 'calendario') && 'hidden')}>
+      <div className={cn('agenda-time-workspace', isMonthMode && 'hidden')}>
         <button type="button" className="agenda-edge agenda-edge-left" aria-label="Retroceder periodo" onClick={() => cambiarFecha(-daysInCurrentView)}>
           <ChevronLeft size={20} />
         </button>
@@ -2030,7 +2129,8 @@ export function AppointmentCalendar({
           className="flex flex-col"
           style={{ minWidth: minGridWidth, paddingBottom: 88 }}
         >
-          {/* CABECERA DE DÍAS Y EMPLEADOS (Sticky top) */}
+          {/* CABECERA DE DÍAS Y EMPLEADOS (oculta en móvil Vista Día con 1 columna para ahorrar 64px) */}
+          {!isCompactMobileDay && (
           <div className="flex sticky top-0 bg-card border-b border-border/40 z-30 shadow-xs">
             {/* Esquina superior izquierda */}
             <div className="w-14 sm:w-20 shrink-0 sticky left-0 bg-card border-r border-border/40 z-40 flex items-center justify-center text-[10px] font-bold text-muted-foreground uppercase tracking-wider" />
@@ -2038,8 +2138,7 @@ export function AppointmentCalendar({
             {/* Columnas de nombres de días y empleados */}
             <div className="flex-1 flex">
               {diasAMostrar.map((dia, dIdx) => {
-                const todayCR = getBusinessTodayString();
-                const esHoy = formatCalendarDate(dia) === todayCR;
+                const esHoy = formatCalendarDate(dia) === todayStr;
                 return (
                   <div
                     key={dIdx}
@@ -2063,8 +2162,8 @@ export function AppointmentCalendar({
                       </span>
                     </div>
 
-                    {/* Sub-headers de Empleados (ocultos en modo semanal unificado para dar 7 columnas limpias) */}
-                    {!isUnifiedWeekMode && (
+                    {/* Sub-headers de Empleados (ocultos si hay solo 1 profesional o en modo semanal unificado) */}
+                    {!isUnifiedWeekMode && empleadosColumnas.length > 1 && (
                       <div className="flex divide-x divide-border/40 bg-secondary/25">
                         {empleadosColumnas.map((emp) => {
                           const empFirst = emp.nombre.split(' ')[0];
@@ -2088,6 +2187,7 @@ export function AppointmentCalendar({
               })}
             </div>
           </div>
+          )}
 
           {/* GRID DEL CALENDARIO */}
           <div className="flex relative shrink-0" style={{ height: `${TOTAL_HORAS * hourHeight}px` }}>
@@ -2107,43 +2207,41 @@ export function AppointmentCalendar({
               ))}
             </div>
 
-            {diasAMostrar.some(day => formatCalendarDate(day) === getBusinessTodayString()) && currentTimePosition !== null && <div data-current-time-indicator className="agenda-now-line" style={{ top: currentTimePosition }} aria-label={`Hora actual ${businessNow}`}>
+            {isTodayInView && currentTimePosition !== null && <div data-current-time-indicator className="agenda-now-line" style={{ top: currentTimePosition }} aria-label={`Hora actual ${businessNow}`}>
               <span className="agenda-now-label">{businessNow}</span><span className="agenda-now-dot" /><span className="agenda-now-rule" />
             </div>}
 
             {/* Grid principal */}
             <div className="flex-1 flex relative">
               
-              {/* Líneas horizontales de fondo */}
-              <div className="absolute inset-0 pointer-events-none select-none z-0">
-                {Array.from({ length: TOTAL_HORAS }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="border-b border-border/20 w-full"
-                    style={{ height: `${hourHeight}px` }}
-                  />
-                ))}
-              </div>
-
-              {/* Líneas de cuartos de hora */}
-              <div className="absolute inset-0 pointer-events-none select-none z-0">
-                {Array.from({ length: TOTAL_HORAS * 4 }).map((_, idx) => {
-                  if (idx % 4 === 0) return null;
-                  return (
-                    <div
-                      key={idx}
-                      className="border-b border-border/[0.08] w-full"
-                      style={{ position: 'absolute', top: `${idx * hourHeight / 4}px` }}
-                    />
-                  );
-                })}
-              </div>
+              {/* Líneas horizontales de hora y cuartos de hora con CSS puro (1 solo nodo GPU en vez de 95 divs) */}
+              <div
+                className="absolute inset-0 pointer-events-none select-none z-0"
+                style={{
+                  backgroundImage: `
+                    repeating-linear-gradient(
+                      to bottom,
+                      transparent 0px,
+                      transparent ${hourHeight - 1}px,
+                      hsl(var(--border) / 0.35) ${hourHeight - 1}px,
+                      hsl(var(--border) / 0.35) ${hourHeight}px
+                    ),
+                    repeating-linear-gradient(
+                      to bottom,
+                      transparent 0px,
+                      transparent ${hourHeight / 2 - 1}px,
+                      hsl(var(--border) / 0.14) ${hourHeight / 2 - 1}px,
+                      hsl(var(--border) / 0.14) ${hourHeight / 2}px
+                    )
+                  `,
+                }}
+              />
 
               {/* Renderizado de Columnas por Día y Empleado */}
               {diasAMostrar.map((dia, dIdx) => {
                 const diaStr = formatCalendarDate(dia);
                 const citasDiaTodos = citasPorDia[diaStr] || [];
-                const esHoy = diaStr === getBusinessTodayString();
+                const esHoy = diaStr === todayStr;
 
                 const columnsForDay: Array<{ id: string; nombre: string }> = isUnifiedWeekMode
                   ? [{ id: 'all', nombre: 'Todos' }]
@@ -2196,7 +2294,12 @@ export function AppointmentCalendar({
                             isMoveGhostHere && "bg-primary/[0.04]",
                           )}
                           style={{
-                            touchAction: (isDraggingHere || provisionalDragRef.current.active || moveRef.current.active || resizeRef.current.active) ? 'none' : 'auto',
+                            contain: 'layout style',
+                            touchAction: (isDraggingHere || provisionalDragRef.current.active || moveRef.current.active || resizeRef.current.active)
+                              ? 'none'
+                              : isCompactMobileDay
+                                ? 'pan-y'
+                                : 'auto',
                           }}
                           onPointerDown={(e) => handlePointerDown(e, diaStr, emp.id)}
                           onPointerMove={(e) => handlePointerMove(e, diaStr, emp.id)}
@@ -2614,11 +2717,11 @@ export function AppointmentCalendar({
 
 
 
-        {/* OVERLAY DE CARGA */}
-        {isLoading && (
-          <div className="absolute inset-0 bg-background/40 backdrop-blur-[1px] z-50 flex items-center justify-center transition-all duration-300 animate-in fade-in">
-            <div className="flex flex-col items-center gap-3 p-6 rounded-2xl bg-card border border-border shadow-2xl">
-              <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        {/* OVERLAY DE CARGA: solo en la carga inicial vacía (sin backdrop-blur ni bloqueo en cambios de día) */}
+        {isLoading && citas.length === 0 && (
+          <div className="absolute inset-0 bg-background/60 z-50 flex items-center justify-center">
+            <div className="flex flex-col items-center gap-3 p-5 rounded-2xl bg-card border border-border shadow-lg">
+              <div className="w-7 h-7 border-3 border-primary border-t-transparent rounded-full animate-spin" />
               <p className="text-xs font-bold text-muted-foreground tracking-wide">Cargando agenda...</p>
             </div>
           </div>
@@ -2660,6 +2763,7 @@ export function AppointmentCalendar({
         onOpenChange={setViewSheetOpen}
         view={vista}
         selectedDate={selectedDateStr}
+        todayStr={todayStr}
         appointmentCountsByDate={appointmentCountsByDate}
         onViewChange={updateCalendarView}
         onDaySelect={setSelectedDateStr}
@@ -2667,6 +2771,10 @@ export function AppointmentCalendar({
         disabled={createDisabled}
         onZoomIn={() => updateHourHeight(hourHeight + 15)}
         onZoomOut={() => updateHourHeight(hourHeight - 15)}
+        canSeeAll={canSeeAll}
+        scope={scope}
+        onScopeChange={onScopeChange}
+        onSwitchToList={onWorkspaceViewChange ? () => onWorkspaceViewChange('lista') : undefined}
       />
       {/* ── BARRA DE CONFIRMACIÓN PROVISIONAL ────────────────────────────────── */}
       {provisionalSlot && (
@@ -2742,4 +2850,4 @@ export function AppointmentCalendar({
       )}
     </div>
   );
-}
+});

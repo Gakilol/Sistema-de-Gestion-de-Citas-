@@ -405,6 +405,12 @@ export function AdminSidebar() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
+    const onOpenMobileMenu = () => setMobileOpen(true);
+    window.addEventListener('novacita:open-mobile-menu', onOpenMobileMenu);
+    return () => window.removeEventListener('novacita:open-mobile-menu', onOpenMobileMenu);
+  }, []);
+
+  useEffect(() => {
     document.body.style.overflow = mobileOpen ? 'hidden' : '';
     return () => {
       document.body.style.overflow = '';

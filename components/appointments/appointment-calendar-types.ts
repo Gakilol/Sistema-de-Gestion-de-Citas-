@@ -73,7 +73,13 @@ export interface AppointmentCalendarProps {
   onCreateCita?: () => void;
   mobileToolbar?: ReactNode;
   isLoading?: boolean;
+  isBackgroundSyncing?: boolean;
   isModalOpen?: boolean;
+  workspaceView?: 'lista' | 'agenda';
+  onWorkspaceViewChange?: (view: 'lista' | 'agenda') => void;
+  canSeeAll?: boolean;
+  onScopeChange?: (scope: 'mine' | 'all') => void;
+  onOpenMobileMenu?: () => void;
 }
 
 export interface ProvisionalSlot {

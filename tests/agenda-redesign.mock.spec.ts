@@ -118,17 +118,50 @@ test.beforeEach(async ({ page, baseURL }) => {
   );
 });
 
-test('Agenda arranca en Semana limpia con Modo Claro y cuadrícula responsive', async ({ page }) => {
+test('Agenda arranca responsiva (Mes en móvil, Semana en escritorio) con Modo Claro y sin desbordes', async ({ page }, testInfo) => {
+  const isMobileProject = testInfo.project.name.includes('Mobile');
   await page.goto('/citas');
-  await expect(page.getByRole('main').getByRole('button', { name: 'Sem', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('main').getByRole('button', { name: 'Todos', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('main').getByRole('button', { name: 'Agenda', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('main').getByRole('button', { name: 'Lista', exact: true })).toBeVisible();
-  await expect(page.locator('.agenda-week-strip [aria-current=date]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('[data-current-time-indicator]')).toContainText('10:42');
-  await expect(page.getByRole('button', { name: 'Nueva cita', exact: true })).toBeVisible();
-  await expect(page.locator('.booking-card').filter({ hasText: 'José Pérez' })).toBeVisible();
-  await expect(page.locator('.booking-card').filter({ hasText: 'Corte y barba' })).toBeVisible();
+
+  if (isMobileProject) {
+    // Decision 1.A: en móvil arranca en Vista Mes con cinta de meses y cero ruido
+    await expect(page.getByRole('region', { name: 'Citas del mes' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Selector rápido de meses' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Nueva cita', exact: true })).toBeVisible();
+
+    // Decision 2.A: 1 toque en el día 15 entra directamente a Vista Día
+    await page.locator('[data-month-date="2026-09-15"]').click();
+    await expect(page.getByRole('button', { name: 'Volver a vista mensual' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Día', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.agenda-week-strip [aria-current=date]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-current-time-indicator]')).toContainText('10:42');
+    await expect(page.locator('.booking-card').filter({ hasText: 'José Pérez' })).toBeVisible();
+
+    // Volver a Vista Mes con botón <
+    await page.getByRole('button', { name: 'Volver a vista mensual' }).click();
+    await expect(page.getByRole('region', { name: 'Citas del mes' })).toBeVisible();
+
+    // Entrar a Día y confirmar persistencia tras recarga
+    await page.locator('[data-month-date="2026-09-15"]').click();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Día', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  } else {
+    await expect(page.getByRole('main').getByRole('button', { name: 'Sem', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('main').getByRole('button', { name: 'Todos', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('main').getByRole('button', { name: 'Agenda', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('main').getByRole('button', { name: 'Lista', exact: true })).toBeVisible();
+    await expect(page.locator('.agenda-week-strip [aria-current=date]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-current-time-indicator]')).toContainText('10:42');
+    await expect(page.getByRole('button', { name: 'Nueva cita', exact: true })).toBeVisible();
+    await expect(page.locator('.booking-card').filter({ hasText: 'José Pérez' })).toBeVisible();
+    await expect(page.locator('.booking-card').filter({ hasText: 'Corte y barba' })).toBeVisible();
+
+    const dayView = page.getByRole('button', { name: 'Día', exact: true });
+    await dayView.click();
+    await expect(dayView).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Día', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  }
+
   await expect(page.locator('[data-nextjs-dialog]')).toHaveCount(0);
 
   const width = await page.locator('html').evaluate((element) => ({
@@ -138,15 +171,41 @@ test('Agenda arranca en Semana limpia con Modo Claro y cuadrícula responsive', 
   }));
   expect(width.scroll).toBeLessThanOrEqual(width.client + 1);
   expect(width.hasDark).toBe(false);
-
-  const dayView = page.getByRole('button', { name: 'Día', exact: true });
-  await dayView.click();
-  await expect(dayView).toHaveAttribute('aria-pressed', 'true');
-  await page.reload();
-  await expect(page.getByRole('button', { name: 'Día', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('La cabecera de mes cambia vistas, fechas y permite acciones rápidas en 1 toque', async ({ page }) => {
+test('Cambiar de día dentro del mismo mes en móvil hace 0 peticiones extra y mantiene cabecera compacta', async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes('Mobile'), 'Verificación de rendimiento táctil y cabecera móvil');
+  let citasFetchCount = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/api/citas?') && req.method() === 'GET') {
+      citasFetchCount += 1;
+    }
+  });
+
+  await page.goto('/citas');
+  await expect(page.getByRole('region', { name: 'Citas del mes' })).toBeVisible();
+  // Entrar a Vista Día tocando el 15
+  await page.locator('[data-month-date="2026-09-15"]').click();
+  await expect(page.locator('[data-calendar-scroll]')).toBeVisible();
+
+  // Esperar a que termine la carga inicial + eventual prefetch
+  await page.waitForTimeout(200);
+  const countBeforeDaySwitch = citasFetchCount;
+
+  // Tocar 3 días diferentes dentro del mismo mes en el WeekStrip -> 0 fetches nuevos
+  await page.locator('.agenda-week-strip [data-date="2026-09-16"]').click();
+  await page.locator('.agenda-week-strip [data-date="2026-09-17"]').click();
+  await page.locator('.agenda-week-strip [data-date="2026-09-15"]').click();
+  await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', '2026-09-15');
+  expect(citasFetchCount).toBe(countBeforeDaySwitch);
+
+  // Medir que la cabecera fija sobre el scroll se mantiene compacta (48px header + 50px weekstrip + chips)
+  const scrollTopY = await page.locator('[data-calendar-scroll]').evaluate((el) => el.getBoundingClientRect().y);
+  expect(scrollTopY).toBeLessThanOrEqual(152);
+});
+
+test('La cabecera de mes cambia vistas, fechas y permite acciones rápidas en 1 toque', async ({ page }, testInfo) => {
+  const isMobileProject = testInfo.project.name.includes('Mobile');
   let patchedEstado = '';
   await page.route('**/api/citas/appointment-1', (route) => {
     const body = route.request().postDataJSON();
@@ -155,14 +214,16 @@ test('La cabecera de mes cambia vistas, fechas y permite acciones rápidas en 1 
   });
 
   await page.goto('/citas');
-  const monthTrigger = page.getByRole('button', { name: /Cambiar vista:/ });
+  const monthTrigger = page.getByRole('button', { name: /Cambiar vista:/ }).filter({ visible: true }).first();
   await monthTrigger.click();
   const sheet = page.getByRole('dialog', { name: 'Vista y fecha de la agenda' });
   await expect(sheet).toBeVisible();
-  await sheet.getByRole('button', { name: 'Mes', exact: true }).click();
-  await expect(sheet).toBeHidden();
-  await expect(page.getByRole('region', { name: 'Citas del mes' })).toBeVisible();
-  await monthTrigger.click();
+  if (!isMobileProject) {
+    await sheet.getByRole('button', { name: 'Mes', exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Citas del mes' })).toBeVisible();
+    await monthTrigger.click();
+  }
   await sheet.getByRole('button', { name: 'Semana', exact: true }).click();
   await expect(page.locator('[data-calendar-scroll]')).toBeVisible();
 
@@ -174,14 +235,27 @@ test('La cabecera de mes cambia vistas, fechas y permite acciones rápidas en 1 
   await expect.poll(() => patchedEstado).toBe('EN_PROGRESO');
 });
 
-test('Navegación, filtros de equipo y hora actual permanecen sincronizados', async ({ page }) => {
+test('Navegación, filtros de equipo y hora actual permanecen sincronizados', async ({ page }, testInfo) => {
+  const isMobileProject = testInfo.project.name.includes('Mobile');
   await page.goto('/citas');
+  if (isMobileProject) {
+    await page.locator('[data-month-date="2026-09-15"]').click();
+  }
   await expect(page.locator('.booking-card').first()).toBeVisible();
-  await page.getByRole('button', { name: 'Periodo siguiente' }).click();
-  await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', '2026-09-22');
-  await expect(page.locator('[data-current-time-indicator]')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Periodo anterior' }).click();
-  await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', today);
+
+  if (isMobileProject) {
+    await page.getByRole('button', { name: 'Semana siguiente', exact: true }).click();
+    await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', '2026-09-22');
+    await expect(page.locator('[data-current-time-indicator]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Ir a hoy' }).click();
+    await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', today);
+  } else {
+    await page.getByRole('button', { name: 'Periodo siguiente' }).click();
+    await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', '2026-09-22');
+    await expect(page.locator('[data-current-time-indicator]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Periodo anterior' }).click();
+    await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', today);
+  }
 
   await page.getByRole('group', { name: 'Filtrar profesionales' }).getByRole('button', { name: /Kevin/ }).click();
   await expect(page.locator('.booking-card').filter({ hasText: 'José Pérez' })).toHaveCount(0);
@@ -200,7 +274,7 @@ test('Navegación, filtros de equipo y hora actual permanecen sincronizados', as
 test.describe('Fechas de citas en UTC-6', () => {
   test.use({ timezoneId: 'America/Managua' });
 
-  test('Crear una cita para el 26 conserva el día en confirmación, agenda, lista y edición', async ({ page }) => {
+  test('Crear una cita para el 26 conserva el día en confirmación, agenda, lista y edición', async ({ page }, testInfo) => {
     await page.clock.setFixedTime(new Date('2026-09-26T16:42:00Z'));
     const date = '2026-09-26';
     let saved: Record<string, unknown> | null = null;
@@ -254,6 +328,10 @@ test.describe('Fechas de citas en UTC-6', () => {
     const confirmation = page.getByRole('dialog', { name: 'Cita creada correctamente' });
     await expect(confirmation).toContainText('26 de septiembre de 2026');
     await confirmation.getByRole('button', { name: 'Cerrar confirmación' }).click();
+    if (testInfo.project.name.includes('Mobile')) {
+      await expect(page.locator('[data-month-date="2026-09-26"]').filter({ hasText: 'José' })).toBeVisible();
+      await page.locator('[data-month-date="2026-09-26"]').click();
+    }
     await expect(page.locator('.agenda-week-strip [aria-pressed=true]')).toHaveAttribute('data-date', date);
     await expect(page.locator('[data-day-str="2026-09-26"] .booking-card').filter({ hasText: 'José Pérez' })).toBeVisible();
   });
