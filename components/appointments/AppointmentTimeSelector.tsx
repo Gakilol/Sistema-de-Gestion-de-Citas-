@@ -1,20 +1,7 @@
 'use client';
 
 import { useEffect, useState, useMemo, useCallback } from 'react';
-import {
-  Loader2,
-  Clock,
-  CalendarX2,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  Sparkles,
-  Sun,
-  Sunset,
-  Moon,
-  SlidersHorizontal,
-  ChevronDown,
-} from 'lucide-react';
+import { Loader2, Clock, CalendarX2, CheckCircle2, XCircle, AlertTriangle, Sparkles } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getBusinessTodayString, getBusinessNowTime } from '@/lib/timezone';
 import {
@@ -25,18 +12,14 @@ import {
   formatTime12Hour,
   resolveAutoPeriod,
 } from '@/lib/time-utils';
-import { groupAvailableSlotsByPeriod } from '@/lib/appointments/quick-actions';
 import { authFetch } from '@/lib/api-client';
+
+// ─── Types ──────────────────────────────────────────────────────────────────
 
 interface OccupiedInterval {
   inicio: number;
   fin: number;
   motivo: string;
-}
-
-interface AvailabilityBlock {
-  hora: string;
-  disponible: boolean;
 }
 
 interface Jornada {
@@ -50,11 +33,13 @@ interface AppointmentTimeSelectorProps {
   fecha: string;
   servicioId?: string;
   duracionTotal?: number;
-  selectedTime: string;
+  selectedTime: string; // Formato 24h "HH:MM"
   onTimeSelect: (time: string) => void;
   excludeCitaId?: string | null;
   canUseCustomTime?: boolean;
 }
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
 
 function timeToMinutes(time: string): number {
   if (!time) return 0;
@@ -100,6 +85,8 @@ function validarLocal(
   return { valida: true, motivo: 'Disponible' };
 }
 
+// ─── Main Component (Selector Horario Original de NovaCita) ─────────────────
+
 export function AppointmentTimeSelector({
   empleadoId,
   fecha,
@@ -114,14 +101,13 @@ export function AppointmentTimeSelector({
   const [error, setError] = useState<string | null>(null);
   const [jornada, setJornada] = useState<Jornada | null>(null);
   const [intervalosOcupados, setIntervalosOcupados] = useState<OccupiedInterval[]>([]);
-  const [bloques, setBloques] = useState<AvailabilityBlock[]>([]);
-  const [showCustomPicker, setShowCustomPicker] = useState(false);
   const [businessNow, setBusinessNow] = useState('');
 
   const duracion = duracionTotal || 30;
 
+  // Desglosar la hora 24h actual seleccionada
   const parsedTime = useMemo(() => {
-    return parse24hToNormal(selectedTime || '09:00');
+    return parse24hToNormal(selectedTime || '08:00');
   }, [selectedTime]);
 
   useEffect(() => {
@@ -132,16 +118,19 @@ export function AppointmentTimeSelector({
     return () => clearInterval(interval);
   }, []);
 
-  const isToday = useMemo(() => fecha === getBusinessTodayString(), [fecha]);
+  const isToday = useMemo(() => {
+    return fecha === getBusinessTodayString();
+  }, [fecha]);
 
+  // ─── Fetch Disponibilidad ───────────────────────────────────────────────
   useEffect(() => {
     if (!empleadoId || !fecha) {
       setJornada(null);
       setIntervalosOcupados([]);
-      setBloques([]);
       return;
     }
 
+    const controller = new AbortController();
     const fetchDisponibilidad = async () => {
       setLoading(true);
       setError(null);
@@ -151,25 +140,28 @@ export function AppointmentTimeSelector({
         if (duracionTotal) query.append('duracion_total', duracionTotal.toString());
         if (excludeCitaId) query.append('exclude_cita_id', excludeCitaId);
 
-        const res = await authFetch(`/api/empleados/${empleadoId}/disponibilidad?${query.toString()}`);
+        const res = await authFetch(`/api/empleados/${empleadoId}/disponibilidad?${query.toString()}`, {
+          signal: controller.signal,
+        });
         const data = await res.json();
 
         if (!res.ok) {
           throw new Error(data.error || 'Error al cargar disponibilidad');
         }
 
-        const loadedBlocks: AvailabilityBlock[] = Array.isArray(data.bloques) ? data.bloques : [];
+        const loadedBlocks: Array<{ hora: string; disponible: boolean }> = Array.isArray(data.bloques)
+          ? data.bloques
+          : [];
 
         if (!data.disponible && loadedBlocks.length === 0) {
           setError(data.motivo || 'No disponible este día');
           setJornada(null);
           setIntervalosOcupados([]);
-          setBloques([]);
         } else {
           setJornada(data.jornada || null);
           setIntervalosOcupados(data.intervalosOcupados || []);
-          setBloques(loadedBlocks);
 
+          // Auto-selección: si no hay hora seleccionada, elegir el primer bloque disponible
           if (!selectedTime) {
             const primerDisponible = loadedBlocks.find((b) => b.disponible);
             if (primerDisponible) {
@@ -177,41 +169,35 @@ export function AppointmentTimeSelector({
             } else if (data.jornada?.inicio) {
               onTimeSelect(data.jornada.inicio);
             } else {
-              onTimeSelect('09:00');
+              onTimeSelect('08:00');
             }
           }
         }
       } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         setError(err instanceof Error ? err.message : 'Error al cargar disponibilidad');
         setJornada(null);
         setIntervalosOcupados([]);
-        setBloques([]);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
 
     void fetchDisponibilidad();
+    return () => controller.abort();
   }, [empleadoId, fecha, servicioId, duracionTotal, excludeCitaId]);
 
-  const jornadaInicioMin = jornada ? timeToMinutes(jornada.inicio) : 480;
-  const jornadaFinMin = jornada ? timeToMinutes(jornada.fin) : 1080;
-  const selectedMinutes = selectedTime ? timeToMinutes(selectedTime) : -1;
+  // ─── Derived state ──────────────────────────────────────────────────────
+  const jornadaInicioMin = jornada ? timeToMinutes(jornada.inicio) : 480; // 08:00 default
+  const jornadaFinMin = jornada ? timeToMinutes(jornada.fin) : 1080;     // 18:00 default
 
-  const groupedSlots = useMemo(() => groupAvailableSlotsByPeriod(bloques), [bloques]);
-  const totalAvailableChips =
-    groupedSlots.manana.length + groupedSlots.tarde.length + groupedSlots.noche.length;
+  const selectedMinutes = selectedTime ? timeToMinutes(selectedTime) : -1;
 
   const validacionActual = useMemo(() => {
     if (!selectedTime || !jornada) return null;
-    return validarLocal(
-      selectedMinutes,
-      duracion,
-      jornadaInicioMin,
-      jornadaFinMin,
-      intervalosOcupados,
-      true,
-    );
+    return validarLocal(selectedMinutes, duracion, jornadaInicioMin, jornadaFinMin, intervalosOcupados, true);
   }, [selectedTime, selectedMinutes, duracion, jornadaInicioMin, jornadaFinMin, intervalosOcupados, jornada]);
 
   const isPastTime = useMemo(() => {
@@ -225,269 +211,359 @@ export function AppointmentTimeSelector({
     return false;
   }, [fecha, selectedTime, businessNow]);
 
+  // ─── Manejadores de Cambio de Hora / Minutos / Período ──────────────────
   const handleSelectHour = useCallback(
     (h12: number) => {
       const targetPeriod: 'AM' | 'PM' = resolveAutoPeriod(h12);
-      onTimeSelect(hour12To24h(h12, parsedTime.minute, targetPeriod));
+      const time24 = hour12To24h(h12, parsedTime.minute, targetPeriod);
+      onTimeSelect(time24);
     },
     [parsedTime.minute, onTimeSelect],
   );
 
   const handleSelectMinute = useCallback(
     (m: number) => {
-      onTimeSelect(hour12To24h(parsedTime.hour12, m, parsedTime.period));
+      const time24 = hour12To24h(parsedTime.hour12, m, parsedTime.period);
+      onTimeSelect(time24);
     },
     [parsedTime.hour12, parsedTime.period, onTimeSelect],
   );
 
   const handleSelectPeriod = useCallback(
     (period: 'AM' | 'PM') => {
-      onTimeSelect(hour12To24h(parsedTime.hour12, parsedTime.minute, period));
+      const time24 = hour12To24h(parsedTime.hour12, parsedTime.minute, period);
+      onTimeSelect(time24);
     },
     [parsedTime.hour12, parsedTime.minute, onTimeSelect],
   );
 
+  // ─── Componentes de Estado ──────────────────────────────────────────────
   if (!empleadoId || !fecha) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-secondary/20 p-5 text-muted-foreground">
-        <Clock className="mb-1.5 size-6 opacity-50" />
-        <p className="text-center text-xs">Selecciona un profesional y fecha para ver horarios libres.</p>
+      <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border bg-secondary/10 p-5 text-muted-foreground">
+        <Clock className="mb-2 h-7 w-7 opacity-50" />
+        <p className="text-center text-xs">Selecciona un profesional y una fecha para ver la disponibilidad horaria.</p>
       </div>
     );
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-border bg-secondary/20 p-6">
-        <Loader2 className="size-5 animate-spin text-primary" />
-        <p className="text-xs font-semibold text-muted-foreground">Buscando espacios libres...</p>
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-border bg-secondary/10 p-6">
+        <Loader2 className="mb-2 h-6 w-6 animate-spin text-primary" />
+        <p className="animate-pulse text-xs font-medium text-muted-foreground">Verificando agenda y colisiones...</p>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-2xl border border-red-200 bg-red-50/70 p-5 text-red-700 dark:border-red-800/40 dark:bg-red-950/20 dark:text-red-400">
-        <CalendarX2 className="mb-1.5 size-6 opacity-80" />
-        <p className="text-center text-sm font-bold">{error}</p>
-        <p className="mt-0.5 text-xs opacity-80">Prueba eligiendo otra fecha o barbero.</p>
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-red-200 bg-red-50/50 p-5 text-red-600 dark:border-red-800/40 dark:bg-red-950/20 dark:text-red-400">
+        <CalendarX2 className="mb-2 h-7 w-7 opacity-80" />
+        <p className="text-center text-sm font-semibold">{error}</p>
+        <p className="mt-1 text-xs text-red-500 dark:text-red-400/70">Intenta seleccionando otra fecha.</p>
       </div>
     );
   }
 
-  const allPeriodSections: Array<{
-    key: 'manana' | 'tarde' | 'noche';
-    label: string;
-    icon: React.ElementType;
-    slots: string[];
-  }> = [
-    { key: 'manana', label: 'Mañana', icon: Sun, slots: groupedSlots.manana },
-    { key: 'tarde', label: 'Tarde', icon: Sunset, slots: groupedSlots.tarde },
-    { key: 'noche', label: 'Noche', icon: Moon, slots: groupedSlots.noche },
-  ];
-  const periodSections = allPeriodSections.filter((sec) => sec.slots.length > 0);
+  // ─── Timeline Rendering ────────────────────────────────────────────────
+  const jornadaDuracion = Math.max(60, jornadaFinMin - jornadaInicioMin);
 
-  const shouldExpandCustom = showCustomPicker || totalAvailableChips === 0;
+  const renderTimeline = () => {
+    if (!jornada || jornadaDuracion <= 0) return null;
 
-  return (
-    <div className="space-y-3">
-      {/* Estado actual compacto */}
-      {selectedTime && validacionActual && (
-        <div className="space-y-1.5">
-          {isPastTime && (
-            <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
-              <AlertTriangle className="size-3.5 shrink-0" />
-              <span>Esa hora ya pasó hoy.</span>
-            </div>
-          )}
+    const hourMarks: number[] = [];
+    const startHour = Math.ceil(jornadaInicioMin / 60);
+    const endHour = Math.floor(jornadaFinMin / 60);
+    for (let h = startHour; h <= endHour; h += 2) {
+      hourMarks.push(h * 60);
+    }
 
-          {!canUseCustomTime && !parsedTime.isNormalRange && (
-            <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400">
-              <AlertTriangle className="size-3.5 shrink-0" />
-              <span>No tienes permiso para agendar fuera del horario normal.</span>
-            </div>
-          )}
-
-          {validacionActual.valida ? (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="size-4 shrink-0" />
-                Disponible
-              </span>
-              <span className="font-bold tabular-nums text-foreground">
-                {formatTime12Hour(selectedTime)} – {formatTime12Hour(minutesToTime(selectedMinutes + duracion))}
-              </span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs">
-              <XCircle className="size-4 shrink-0 text-red-500" />
-              <span className="font-semibold text-red-700 dark:text-red-400">
-                Choque: {validacionActual.motivo}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Chips de horarios libres reales (Mañana / Tarde / Noche) */}
-      {periodSections.length > 0 && (
-        <div className="space-y-3">
-          {periodSections.map((sec) => {
-            const Icon = sec.icon;
+    return (
+      <div className="space-y-1.5 pt-1">
+        <div className="relative h-8 overflow-hidden rounded-xl border border-emerald-200/60 bg-emerald-100/60 dark:border-emerald-800/25 dark:bg-emerald-900/15">
+          {/* Intervalos ocupados */}
+          {intervalosOcupados.map((int, i) => {
+            const left = Math.max(0, ((int.inicio - jornadaInicioMin) / jornadaDuracion) * 100);
+            const width = Math.min(100 - left, ((int.fin - int.inicio) / jornadaDuracion) * 100);
             return (
-              <div key={sec.key} className="space-y-1.5">
-                <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  <Icon className="size-3.5 text-primary" />
-                  <span>{sec.label}</span>
-                </p>
-                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
-                  {sec.slots.map((hora) => {
-                    const active = selectedTime === hora;
-                    return (
-                      <button
-                        key={hora}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onTimeSelect(hora)}
-                        className={cn(
-                          'min-h-10 rounded-xl border px-2 py-2 text-xs font-bold tabular-nums transition-all active:scale-95',
-                          active
-                            ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                            : 'border-border bg-card text-foreground hover:border-primary/45 hover:bg-primary/5',
-                        )}
-                      >
-                        {formatTime12Hour(hora)}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div
+                key={i}
+                className="absolute top-0 h-full border-x border-red-400/40 bg-red-500/25 dark:border-red-600/30 dark:bg-red-500/20"
+                style={{ left: `${left}%`, width: `${width}%` }}
+                title={`${int.motivo}: ${formatTime12Hour(minutesToTime(int.inicio))} - ${formatTime12Hour(minutesToTime(int.fin))}`}
+              >
+                <div
+                  className="h-full w-full opacity-30"
+                  style={{
+                    backgroundImage:
+                      'repeating-linear-gradient(45deg, transparent, transparent 3px, rgba(0,0,0,0.12) 3px, rgba(0,0,0,0.12) 6px)',
+                  }}
+                />
               </div>
             );
           })}
-        </div>
-      )}
 
-      {/* Toggle desplegable para hora exacta / fuera de horario */}
-      {totalAvailableChips > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowCustomPicker((v) => !v)}
-          className="flex min-h-10 w-full items-center justify-between rounded-xl border border-border/70 bg-secondary/35 px-3 py-2 text-xs font-bold text-muted-foreground hover:text-foreground"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <SlidersHorizontal className="size-3.5 text-primary" />
-            <span>Elegir hora exacta / fuera de horario</span>
-          </span>
-          <ChevronDown
-            className={cn('size-4 transition-transform', shouldExpandCustom && 'rotate-180')}
-          />
-        </button>
-      )}
-
-      {/* Selector preciso manual (12h + minutos + AM/PM) */}
-      {shouldExpandCustom && (
-        <div className="space-y-3 rounded-2xl border border-border/70 bg-secondary/20 p-3.5">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-muted-foreground">
-              Jornada: <strong className="text-foreground">{jornada ? `${formatTime12Hour(jornada.inicio)} – ${formatTime12Hour(jornada.fin)}` : '8:00 AM – 6:00 PM'}</strong>
-            </span>
-            {parsedTime.isNormalRange ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                <Sparkles className="size-3" /> Normal
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
-                <AlertTriangle className="size-3" /> Extendido
-              </span>
-            )}
-          </div>
-
-          <div className="space-y-2.5">
-            <div>
-              <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                Hora
-              </span>
-              <div className="grid grid-cols-6 gap-1">
-                {ALL_HOURS_12.map((h) => {
-                  const isSelected = parsedTime.hour12 === h;
-                  return (
-                    <button
-                      key={h}
-                      type="button"
-                      onClick={() => handleSelectHour(h)}
-                      className={cn(
-                        'h-10 rounded-xl text-xs font-black transition-all active:scale-95',
-                        isSelected
-                          ? 'bg-primary text-primary-foreground shadow-sm'
-                          : 'border border-border/70 bg-card text-foreground hover:bg-secondary',
-                      )}
-                    >
-                      {h}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-[1fr_auto] gap-2">
-              <div>
-                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Minutos
-                </span>
-                <div className="grid grid-cols-4 gap-1">
-                  {NORMAL_MINUTES.map((m) => {
-                    const isSelected = parsedTime.minute === m;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => handleSelectMinute(m)}
-                        className={cn(
-                          'h-10 rounded-xl text-xs font-extrabold transition-all active:scale-95',
-                          isSelected
-                            ? 'bg-primary text-primary-foreground shadow-sm'
-                            : 'border border-border/70 bg-card text-foreground hover:bg-secondary',
-                        )}
-                      >
-                        :{String(m).padStart(2, '0')}
-                      </button>
-                    );
-                  })}
+          {/* Línea indicadora de hora actual */}
+          {isToday && businessNow && (() => {
+            const nowMin = timeToMinutes(businessNow);
+            const currentPercentage = ((nowMin - jornadaInicioMin) / jornadaDuracion) * 100;
+            if (currentPercentage >= 0 && currentPercentage <= 100) {
+              return (
+                <div
+                  className="absolute top-0 z-10 h-full w-0.5 bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.5)]"
+                  style={{ left: `${currentPercentage}%` }}
+                  title={`Hora actual: ${formatTime12Hour(businessNow)}`}
+                >
+                  <div className="absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-amber-500" />
+                  <div className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-amber-500" />
                 </div>
-              </div>
+              );
+            }
+            return null;
+          })()}
 
-              <div>
-                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  AM / PM
-                </span>
-                <div className="flex rounded-xl border border-border/70 bg-card p-0.5">
-                  {(['AM', 'PM'] as const).map((period) => (
-                    <button
-                      key={period}
-                      type="button"
-                      onClick={() => handleSelectPeriod(period)}
-                      className={cn(
-                        'h-9 rounded-lg px-3 text-xs font-black transition-all',
-                        parsedTime.period === period
-                          ? 'bg-primary text-primary-foreground'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {period}
-                    </button>
-                  ))}
-                </div>
+          {/* Indicador de Hora Seleccionada y Proyección de Duración */}
+          {selectedTime && selectedMinutes >= 0 && (
+            <>
+              <div
+                className={cn(
+                  'absolute top-0 h-full transition-all duration-200',
+                  validacionActual?.valida
+                    ? 'border-x border-primary/50 bg-primary/25 dark:bg-primary/20'
+                    : 'border-x border-red-500/50 bg-red-500/25 dark:bg-red-500/20',
+                )}
+                style={{
+                  left: `${Math.max(0, Math.min(100, ((selectedMinutes - jornadaInicioMin) / jornadaDuracion) * 100))}%`,
+                  width: `${Math.min(
+                    100 - Math.max(0, ((selectedMinutes - jornadaInicioMin) / jornadaDuracion) * 100),
+                    (duracion / jornadaDuracion) * 100,
+                  )}%`,
+                }}
+              />
+              <div
+                className={cn(
+                  'absolute top-0 h-full w-0.5 shadow-sm transition-all duration-200',
+                  validacionActual?.valida ? 'bg-primary' : 'bg-red-500',
+                )}
+                style={{
+                  left: `${Math.max(0, Math.min(100, ((selectedMinutes - jornadaInicioMin) / jornadaDuracion) * 100))}%`,
+                }}
+              >
+                <div
+                  className={cn(
+                    'absolute -top-1 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full border-2 shadow-sm',
+                    validacionActual?.valida
+                      ? 'border-primary-foreground bg-primary'
+                      : 'border-white bg-red-500',
+                  )}
+                />
               </div>
-            </div>
-          </div>
-
-          {isToday && businessNow && (
-            <p className="text-right text-[10px] text-muted-foreground">
-              Hora actual: {formatTime12Hour(businessNow)}
-            </p>
+            </>
           )}
         </div>
-      )}
+
+        {/* Marcas horarias legibles */}
+        <div className="relative h-4">
+          {hourMarks.map((h) => {
+            const pos = ((h - jornadaInicioMin) / jornadaDuracion) * 100;
+            if (pos < 4 || pos > 96) return null;
+            return (
+              <span
+                key={h}
+                className="absolute -translate-x-1/2 text-[10px] font-semibold text-muted-foreground tabular-nums"
+                style={{ left: `${pos}%` }}
+              >
+                {formatTime12Hour(minutesToTime(h)).replace(':00', '')}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  // ─── Banner de Estado de Disponibilidad ──────────────────────────────────
+  const renderStatusBanner = () => {
+    if (!selectedTime) {
+      return (
+        <div className="flex items-center gap-2 rounded-xl border border-border/50 bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+          <Clock className="h-4 w-4 shrink-0 text-primary" />
+          <span>Selecciona la hora de la cita</span>
+        </div>
+      );
+    }
+
+    if (!validacionActual) return null;
+
+    return (
+      <div className="flex w-full flex-col gap-1.5">
+        {isPastTime && (
+          <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>La hora elegida ya pasó en la fecha actual.</span>
+          </div>
+        )}
+
+        {!canUseCustomTime && !parsedTime.isNormalRange && (
+          <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>No tienes permiso para agendar citas fuera del horario normal.</span>
+          </div>
+        )}
+
+        {validacionActual.valida ? (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs dark:bg-emerald-950/30">
+            <div className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="font-bold text-emerald-700 dark:text-emerald-400">Horario Disponible</span>
+            </div>
+            <span className="font-bold text-emerald-800 tabular-nums dark:text-emerald-300">
+              {formatTime12Hour(selectedTime)} – {formatTime12Hour(minutesToTime(selectedMinutes + duracion))} ({duracion}m)
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs">
+            <XCircle className="h-4 w-4 shrink-0 text-red-500" />
+            <div>
+              <span className="font-bold text-red-600 dark:text-red-400">Conflicto de agenda</span>
+              <span className="ml-1 text-red-600/85 dark:text-red-400/85">— {validacionActual.motivo}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // ─── Selector Horario Unificado (Horas 1–12 + Minutos + AM/PM) ───────────
+  const renderUnifiedSelector = () => {
+    return (
+      <div className="space-y-3 rounded-2xl border border-border/60 bg-secondary/20 p-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+            <Clock className="h-3.5 w-3.5 text-primary" />
+            <span>Seleccionar Hora</span>
+          </div>
+          {parsedTime.isNormalRange ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+              <Sparkles className="h-3 w-3" /> Normal
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+              <AlertTriangle className="h-3 w-3" /> Extendido
+            </span>
+          )}
+        </div>
+
+        {/* Selector de Hora (1–12) */}
+        <div className="space-y-1.5">
+          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground">
+            Hora
+          </span>
+          <div className="grid grid-cols-6 gap-1.5">
+            {ALL_HOURS_12.map((h) => {
+              const isSelected = parsedTime.hour12 === h;
+              return (
+                <button
+                  key={h}
+                  type="button"
+                  data-compact-chip
+                  onClick={() => handleSelectHour(h)}
+                  className={cn(
+                    'flex h-9 items-center justify-center rounded-xl text-xs font-black tabular-nums transition-all active:scale-95',
+                    isSelected
+                      ? parsedTime.isNormalRange
+                        ? 'bg-primary text-primary-foreground shadow-sm ring-2 ring-primary/35'
+                        : 'bg-amber-600 text-white shadow-sm ring-2 ring-amber-500/40'
+                      : 'border border-border/70 bg-card text-foreground hover:bg-secondary/70',
+                  )}
+                >
+                  {h}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Minutos (:00 :15 :30 :45) + Período (AM / PM) en una fila limpia */}
+        <div className="grid grid-cols-[1fr_auto] gap-2.5">
+          <div className="space-y-1.5">
+            <span className="block text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground">
+              Minutos
+            </span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {NORMAL_MINUTES.map((m) => {
+                const isSelected = parsedTime.minute === m;
+                const mStr = String(m).padStart(2, '0');
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    data-compact-chip
+                    onClick={() => handleSelectMinute(m)}
+                    className={cn(
+                      'flex h-9 items-center justify-center rounded-xl text-xs font-extrabold tabular-nums transition-all active:scale-95',
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'border border-border/70 bg-card text-foreground hover:bg-secondary/70',
+                    )}
+                  >
+                    :{mStr}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground">
+              Período
+            </span>
+            <div className="flex rounded-xl border border-border/70 bg-card p-0.5 shadow-xs">
+              {(['AM', 'PM'] as const).map((period) => (
+                <button
+                  key={period}
+                  type="button"
+                  data-compact-chip
+                  onClick={() => handleSelectPeriod(period)}
+                  className={cn(
+                    'h-8 rounded-lg px-3 text-xs font-black transition-all active:scale-95',
+                    parsedTime.period === period
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {period}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Previsualización Formateada */}
+        <div className="text-center pt-0.5">
+          <p className="text-xs text-muted-foreground">
+            Hora seleccionada:{' '}
+            <strong className="rounded-md border border-border/50 bg-card px-2 py-0.5 text-xs font-black text-foreground tabular-nums">
+              {formatTime12Hour(selectedTime)}
+            </strong>
+          </p>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-3">
+      {renderStatusBanner()}
+      {renderUnifiedSelector()}
+      {renderTimeline()}
+      <div className="flex items-center justify-between border-t border-border/30 pt-1.5 text-[10px] text-muted-foreground/75">
+        <span>
+          {jornada && `Jornada: ${formatTime12Hour(jornada.inicio)} – ${formatTime12Hour(jornada.fin)}`}
+        </span>
+        <span className="tabular-nums">{fecha.split('-').reverse().join('/')}</span>
+      </div>
     </div>
   );
 }

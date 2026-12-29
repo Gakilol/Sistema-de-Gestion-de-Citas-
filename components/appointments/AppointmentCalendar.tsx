@@ -500,21 +500,24 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
   }, [hourHeight]);
 
   const isUnifiedWeekMode = vista === 'semana' && empleadosColumnas.length > 1;
+  // En móvil Vista Día mostramos siempre 1 línea de tiempo unificada al 100% de ancho (como el Mockup 2).
+  const isUnifiedMobileDay = isMobile && vista === 'dia';
 
   const totalSubColumnas = useMemo(() => {
-    if (isUnifiedWeekMode) return diasAMostrar.length;
+    if (isUnifiedWeekMode || isUnifiedMobileDay) return diasAMostrar.length;
     return diasAMostrar.length * Math.max(1, empleadosColumnas.length);
-  }, [diasAMostrar, empleadosColumnas, isUnifiedWeekMode]);
+  }, [diasAMostrar, empleadosColumnas, isUnifiedWeekMode, isUnifiedMobileDay]);
 
   const minGridWidth = useMemo(() => {
     if (vista === 'dia') {
+      if (isUnifiedMobileDay) return '100%';
       return totalSubColumnas > 1 ? `${Math.max(340, totalSubColumnas * 155)}px` : '100%';
     }
     if (vista === '3dias') {
       return totalSubColumnas <= 3 ? '100%' : `${Math.max(420, totalSubColumnas * 115)}px`;
     }
     return isUnifiedWeekMode ? '826px' : `${Math.max(760, totalSubColumnas * 112)}px`;
-  }, [vista, totalSubColumnas, isUnifiedWeekMode]);
+  }, [vista, totalSubColumnas, isUnifiedWeekMode, isUnifiedMobileDay]);
 
   const appointmentCountsByEmployee = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1910,7 +1913,7 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
   }, [fechaBase, todayDate]);
   const isTodaySelected = selectedDateStr === todayStr;
   const isMonthMode = vista === 'mes' || vista === 'calendario';
-  const isCompactMobileDay = isMobile && vista === 'dia' && empleadosColumnas.length <= 1;
+  const isCompactMobileDay = isUnifiedMobileDay;
 
   const handleOpenMobileMenu = useCallback(() => {
     if (onOpenMobileMenu) {
@@ -2192,15 +2195,15 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
           {/* GRID DEL CALENDARIO */}
           <div className="flex relative shrink-0" style={{ height: `${TOTAL_HORAS * hourHeight}px` }}>
             
-            {/* Columna lateral de Horas (sticky left) */}
-            <div className="w-14 sm:w-20 shrink-0 sticky left-0 border-r border-border/40 bg-card z-20 select-none shadow-xs">
+            {/* Columna lateral de Horas (limpia sin cajas ni bordes, estilo Google Calendar / Mockup 2) */}
+            <div className="w-14 sm:w-20 shrink-0 sticky left-0 border-r border-border/35 bg-background z-20 select-none">
               {horasRegla.map((hora, idx) => (
                 <div
                   key={idx}
-                  className="relative text-right pr-1 sm:pr-2 text-xs sm:text-[10px] font-bold text-muted-foreground"
+                  className="relative pr-2.5 text-right text-[11px] font-medium text-muted-foreground tabular-nums"
                   style={{ height: `${hourHeight}px` }}
                 >
-                  <span className="absolute -top-3 right-1 sm:right-2 bg-background px-1 rounded shadow-xs border border-border/20 text-[10px] sm:text-[11px] font-extrabold text-foreground">
+                  <span className="absolute -top-2 right-2.5 leading-none">
                     {hora.label.replace(':00', '').replace(' p. m.', ' PM').replace(' a. m.', ' AM')}
                   </span>
                 </div>
@@ -2243,9 +2246,10 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                 const citasDiaTodos = citasPorDia[diaStr] || [];
                 const esHoy = diaStr === todayStr;
 
-                const columnsForDay: Array<{ id: string; nombre: string }> = isUnifiedWeekMode
-                  ? [{ id: 'all', nombre: 'Todos' }]
-                  : empleadosColumnas;
+                const columnsForDay: Array<{ id: string; nombre: string }> =
+                  isUnifiedWeekMode || isUnifiedMobileDay
+                    ? [{ id: 'all', nombre: 'Todos' }]
+                    : empleadosColumnas;
 
                 return (
                   <div
@@ -2453,44 +2457,67 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                           {/* ── Citas de este día para este estilista ── */}
                           {citasDia.map((cita) => {
                             const { topPx, heightPx, colIndex, totalColumns } = cita;
-                            const catColor = cita.servicio?.categoriaRel?.color || '#3b82f6';
-                            const statusVisual: Record<string, { accent: string; surfaceMix: number }> = {
-                              PENDIENTE: { accent: '#ad7a26', surfaceMix: 12 },
-                              CONFIRMADA: { accent: '#4f7183', surfaceMix: 12 },
-                              EN_PROGRESO: { accent: '#3976B9', surfaceMix: 13 },
-                              COMPLETADA: { accent: '#3f765f', surfaceMix: 11 },
-                              CANCELADA: { accent: '#756e67', surfaceMix: 8 },
-                              NO_SHOW: { accent: '#A40022', surfaceMix: 10 },
-                              REPROGRAMADA: { accent: '#8c6347', surfaceMix: 11 },
+                            const catColor = cita.servicio?.categoriaRel?.color || '#ca9b2a';
+                            const statusVisual: Record<string, { accent: string; pillCls: string; label: string }> = {
+                              PENDIENTE: {
+                                accent: '#ca9b2a',
+                                label: 'Pendiente',
+                                pillCls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+                              },
+                              CONFIRMADA: {
+                                accent: '#24865a',
+                                label: 'Confirmada',
+                                pillCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                              },
+                              EN_PROGRESO: {
+                                accent: '#3976B9',
+                                label: 'En curso',
+                                pillCls: 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
+                              },
+                              COMPLETADA: {
+                                accent: '#3f765f',
+                                label: 'Cumplida',
+                                pillCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                              },
+                              CANCELADA: {
+                                accent: '#756e67',
+                                label: 'Cancelada',
+                                pillCls: 'bg-muted text-muted-foreground',
+                              },
+                              NO_SHOW: {
+                                accent: '#A40022',
+                                label: 'No asistió',
+                                pillCls: 'bg-red-500/15 text-red-700 dark:text-red-300',
+                              },
+                              REPROGRAMADA: {
+                                accent: '#b45309',
+                                label: 'Reprogramada',
+                                pillCls: 'bg-orange-500/15 text-orange-700 dark:text-orange-300',
+                              },
                             };
-                            const appointmentVisual = statusVisual[cita.estado] ?? { accent: catColor, surfaceMix: 14 };
+                            const appointmentVisual = statusVisual[cita.estado] ?? {
+                              accent: catColor,
+                              label: cita.estado,
+                              pillCls: 'bg-secondary text-foreground',
+                            };
                             
                             const widthPct = 100 / totalColumns;
                             const leftPct = colIndex * widthPct;
-                            const gapPx = 1.5;
+                            const gapPx = isUnifiedMobileDay ? 6 : 2;
+                            const effectiveHeightPx = isUnifiedMobileDay
+                              ? Math.max(heightPx, 58)
+                              : heightPx;
 
                             // ── Umbrales de densidad de contenido ──
-                            const isTiny   = heightPx < 38;
-                            const isSmall  = heightPx >= 38  && heightPx < 62;
-                            const isMedium = heightPx >= 62  && heightPx < 92;
-                            const isLarge  = heightPx >= 92;
+                            const isTiny   = !isUnifiedMobileDay && effectiveHeightPx < 38;
+                            const isSmall  = !isUnifiedMobileDay && effectiveHeightPx >= 38 && effectiveHeightPx < 62;
+                            const isMedium = !isUnifiedMobileDay && effectiveHeightPx >= 62 && effectiveHeightPx < 92;
+                            const isLarge  = !isUnifiedMobileDay && effectiveHeightPx >= 92;
 
                             const isSelected     = selectedCitaId === cita.id;
                             const isBeingMoved   = moveRef.current.active && moveRef.current.citaId === cita.id;
                             const isBeingResized = resizeRef.current.active && resizeRef.current.citaId === cita.id;
                             const editable       = canMoveCita(cita);
-
-                            // ── Badge de estado ──
-                            const statusBadge: Record<string, { label: string; cls: string }> = {
-                              COMPLETADA: { label: 'Cumplida', cls: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' },
-                              CANCELADA: { label: 'Cancelada', cls: 'bg-slate-500/20 text-slate-700 dark:text-slate-300 border-slate-500/30' },
-                              NO_SHOW: { label: 'No asistió', cls: 'bg-red-500/20 text-red-700 dark:text-red-300 border-red-500/30' },
-                              PENDIENTE: { label: 'Pendiente', cls: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300 border-yellow-500/30' },
-                              CONFIRMADA: { label: 'Programada', cls: 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-500/30' },
-                              EN_PROGRESO: { label: 'En curso', cls: 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border-cyan-500/30' },
-                              REPROGRAMADA: { label: 'Reprogramada', cls: 'bg-violet-500/20 text-violet-700 dark:text-violet-300 border-violet-500/30' },
-                            };
-                            const statInfo = statusBadge[cita.estado];
 
                             // ── Nombre del cliente abreviado (p. ej. "María G.") ──
                             const fullName = cita.cliente_nombre ?? '';
@@ -2513,7 +2540,10 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                 key={cita.id}
                                 title={tooltipText}
                                 className={cn(
-                                  "booking-card group absolute flex select-none flex-col overflow-hidden rounded-lg border text-left shadow-sm transition-[box-shadow,opacity] duration-150",
+                                  "booking-card group absolute flex select-none flex-col overflow-hidden rounded-xl border bg-card text-left transition-[box-shadow,opacity] duration-150",
+                                  isUnifiedMobileDay
+                                    ? "shadow-[0_2px_10px_rgba(15,23,42,0.06)] dark:shadow-none"
+                                    : "shadow-xs",
                                   isBeingMoved || isBeingResized
                                     ? "opacity-35 shadow-none"
                                     : "hover:z-30 hover:shadow-md",
@@ -2522,17 +2552,23 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                 )}
                                 style={{
                                   top:    `${topPx}px`,
-                                  height: `${heightPx}px`,
+                                  height: `${effectiveHeightPx}px`,
                                   left:   `calc(${leftPct}% + ${gapPx}px)`,
                                   width:  `calc(${widthPct}% - ${gapPx * 2}px)`,
-                                  backgroundColor: cita.allowOverlap
-                                    ? `color-mix(in srgb, ${appointmentVisual.accent} 13%, color-mix(in srgb, #f59e0b 9%, var(--color-card)))`
-                                    : `color-mix(in srgb, ${appointmentVisual.accent} ${appointmentVisual.surfaceMix}%, var(--color-card))`,
-                                  borderColor: cita.allowOverlap ? '#d97706' : `color-mix(in srgb, ${appointmentVisual.accent} 34%, var(--color-border))`,
+                                  borderColor: cita.allowOverlap
+                                    ? '#d97706'
+                                    : isUnifiedMobileDay
+                                      ? 'hsl(var(--border) / 0.85)'
+                                      : `color-mix(in srgb, ${appointmentVisual.accent} 34%, var(--color-border))`,
+                                  backgroundColor: isUnifiedMobileDay
+                                    ? undefined
+                                    : cita.allowOverlap
+                                      ? `color-mix(in srgb, ${appointmentVisual.accent} 12%, color-mix(in srgb, #f59e0b 9%, var(--color-card)))`
+                                      : `color-mix(in srgb, ${appointmentVisual.accent} 10%, var(--color-card))`,
                                   borderStyle:  cita.allowOverlap ? 'dashed' : 'solid',
                                   borderWidth:  cita.allowOverlap ? '2px' : '1px',
                                   zIndex: isSelected ? 20 : 5,
-                                  touchAction: (isBeingMoved || isBeingResized) ? 'none' : 'pan-x pan-y',
+                                  touchAction: (isBeingMoved || isBeingResized) ? 'none' : isUnifiedMobileDay ? 'pan-y' : 'pan-x pan-y',
                                 }}
                                 onPointerDown={(e) => handleCitaPointerDown(e, cita, diaStr, cita.empleado_id)}
                                 onPointerMove={(e) => handleCitaPointerMove(e, cita)}
@@ -2556,22 +2592,60 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                   </div>
                                 )}
 
-                                {/* Indicador lateral de categoría */}
+                                {/* Barra lateral de estado (4px limpia como Mockup 2) */}
                                 <div
-                                  className="absolute bottom-0 left-0 top-0 w-1 shrink-0 transition-[width] group-hover:w-1.5"
+                                  className="absolute bottom-0 left-0 top-0 w-1 shrink-0"
                                   style={{ backgroundColor: appointmentVisual.accent }}
                                 />
 
-                                {/* ─────────── CONTENIDO ADAPTABLE ─────────── */}
-                                <div className="pl-2.5 pr-1 pt-1 pb-1 flex flex-col h-full justify-start overflow-hidden">
+                                {/* ─────────── TARJETA MÓVIL VISTA DÍA (Fidelidad 1:1 Mockup 2) ─────────── */}
+                                {isUnifiedMobileDay ? (
+                                  <div className="flex h-full flex-col justify-center overflow-hidden py-1.5 pl-3.5 pr-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[10.5px] font-semibold text-muted-foreground tabular-nums leading-tight">
+                                          {startLabel} · {cita.duracion} min
+                                          {activeMobileEmpId === 'all' && empleadosBase.length > 1 && cita.empleado?.nombre && (
+                                            <span className="ml-1.5 font-semibold text-foreground/65">
+                                              · {cita.empleado.nombre.split(' ')[0]}
+                                            </span>
+                                          )}
+                                        </p>
+                                        <div className="mt-0.5 flex items-center gap-1 overflow-hidden">
+                                          {cita.allowOverlap && (
+                                            <span className="shrink-0 text-[10px] text-amber-500">⚠</span>
+                                          )}
+                                          <p className="truncate text-[13px] font-bold leading-snug text-foreground">
+                                            {cita.cliente_nombre}
+                                          </p>
+                                        </div>
+                                        {cita.servicio?.nombre && (
+                                          <p className="truncate text-[11px] font-medium leading-tight text-muted-foreground">
+                                            {cita.servicio.nombre}
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      <span
+                                        className={cn(
+                                          'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold',
+                                          appointmentVisual.pillCls,
+                                        )}
+                                      >
+                                        {appointmentVisual.label}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                <div className="pl-2.5 pr-1.5 pt-1 pb-1 flex flex-col h-full justify-start overflow-hidden">
 
                                   {/* TINY (<38px): solo nombre abreviado + hora en una línea */}
                                   {isTiny && (
                                     <div className="flex items-center gap-1 h-full overflow-hidden">
-                                      <p className="text-[10px] font-black text-foreground leading-none truncate">
+                                      <p className="text-[10px] font-bold text-foreground leading-none truncate">
                                         {shortName}
                                       </p>
-                                      <span className="text-[9px] font-bold text-foreground/60 shrink-0 leading-none">
+                                      <span className="text-[9px] font-semibold text-muted-foreground shrink-0 leading-none tabular-nums">
                                         {startLabel}
                                       </span>
                                     </div>
@@ -2584,11 +2658,11 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                         {cita.allowOverlap && (
                                           <span className="text-amber-500 shrink-0 text-[10px]">⚠</span>
                                         )}
-                                        <p className="text-[11px] font-black text-foreground leading-tight truncate">
+                                        <p className="text-[11px] font-bold text-foreground leading-tight truncate">
                                           {shortName}
                                         </p>
                                       </div>
-                                      <p className="text-[10px] font-bold text-foreground/70 leading-none mt-0.5 truncate">
+                                      <p className="text-[10px] font-semibold text-muted-foreground leading-none mt-0.5 truncate tabular-nums">
                                         {startLabel}
                                       </p>
                                     </>
@@ -2601,7 +2675,7 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                         {cita.allowOverlap && (
                                           <span className="text-amber-500 shrink-0 text-[10px]">⚠</span>
                                         )}
-                                        <p className="text-xs font-extrabold text-foreground leading-tight truncate">
+                                        <p className="text-xs font-bold text-foreground leading-tight truncate">
                                           {cita.cliente_nombre}
                                         </p>
                                         {isUnifiedWeekMode && cita.empleado?.nombre && (
@@ -2613,11 +2687,11 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                           <GripVertical className="hidden sm:block w-3 h-3 shrink-0 text-foreground/25 ml-auto" />
                                         )}
                                       </div>
-                                      <p className="text-[10px] font-bold text-foreground/65 leading-none mt-0.5 truncate">
+                                      <p className="text-[10px] font-semibold text-muted-foreground leading-none mt-0.5 truncate tabular-nums">
                                         {startLabel} · {cita.duracion} min
                                       </p>
                                       {cita.servicio?.nombre && (
-                                        <span className="flex items-center gap-1 mt-1 text-[10px] font-semibold text-foreground/75 truncate">
+                                        <span className="flex items-center gap-1 mt-1 text-[10px] font-medium text-foreground/75 truncate">
                                           <Scissors className="w-2.5 h-2.5 shrink-0" style={{ color: catColor }} />
                                           {cita.servicio.nombre}
                                         </span>
@@ -2637,7 +2711,7 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
                                               title={`Traslape: ${cita.overlapReason || 'Sin motivo'}`}
                                             >⚠</span>
                                           )}
-                                          <p className="text-xs font-black text-foreground leading-tight truncate">
+                                          <p className="text-xs font-bold text-foreground leading-tight truncate">
                                             {cita.cliente_nombre}
                                           </p>
                                         </div>
@@ -2648,18 +2722,18 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
 
                                       {/* Rango horario */}
                                       <div className="flex items-center gap-1 mt-0.5">
-                                        <Clock className="w-2.5 h-2.5 shrink-0 text-foreground/50" />
-                                        <span className="text-[10px] font-bold text-foreground/70 truncate">
+                                        <Clock className="w-2.5 h-2.5 shrink-0 text-muted-foreground" />
+                                        <span className="text-[10px] font-semibold text-muted-foreground truncate tabular-nums">
                                           {startLabel} – {endLabel}
                                         </span>
-                                        <span className="text-[9px] text-foreground/45 shrink-0">
+                                        <span className="text-[9px] text-muted-foreground/75 shrink-0">
                                           {cita.duracion} min
                                         </span>
                                       </div>
 
                                       {/* Servicio */}
                                       {cita.servicio?.nombre && (
-                                        <span className="flex items-center gap-1 mt-1 text-[10px] font-semibold text-foreground/80 truncate">
+                                        <span className="flex items-center gap-1 mt-1 text-[10px] font-medium text-foreground/80 truncate">
                                           <Scissors className="w-2.5 h-2.5 shrink-0" style={{ color: catColor }} />
                                           {cita.servicio.nombre}
                                         </span>
@@ -2667,24 +2741,25 @@ export const AppointmentCalendar = memo(function AppointmentCalendar({
 
                                       {/* Colaborador (solo vista 'all') */}
                                       {scope === 'all' && cita.empleado?.nombre && (
-                                        <span className="flex items-center gap-1 mt-0.5 text-[10px] font-medium text-foreground/65 truncate">
+                                        <span className="flex items-center gap-1 mt-0.5 text-[10px] font-medium text-muted-foreground truncate">
                                           <User className="w-2.5 h-2.5 shrink-0" style={{ color: catColor }} />
                                           {cita.empleado.nombre.split(' ')[0]}
                                         </span>
                                       )}
 
                                       {/* Badge de estado */}
-                                      {statInfo && heightPx >= 110 && (
+                                      {effectiveHeightPx >= 110 && (
                                         <span className={cn(
-                                          "inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-md border text-[9px] font-bold w-fit",
-                                          statInfo.cls
+                                          "inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[9px] font-bold w-fit",
+                                          appointmentVisual.pillCls
                                         )}>
-                                          {statInfo.label}
+                                          {appointmentVisual.label}
                                         </span>
                                       )}
                                     </>
                                   )}
                                 </div>
+                                )}
 
                                 {/* Handle de resize INFERIOR — solo visible cuando seleccionada */}
                                 {isSelected && editable && (

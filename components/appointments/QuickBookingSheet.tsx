@@ -84,8 +84,14 @@ export function QuickBookingSheet({
   const [inlineName, setInlineName] = useState('');
   const [inlinePhone, setInlinePhone] = useState('');
   const [creatingInline, setCreatingInline] = useState(false);
+  const [scheduleExpanded, setScheduleExpanded] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
 
   if (!open) return null;
+
+  const isScheduleComplete = Boolean(form.fecha && form.hora && form.empleado_id);
+  const showScheduleEditor = scheduleExpanded || !isScheduleComplete;
+  const showNotesInput = notesExpanded || Boolean(form.notas?.trim());
 
   const activeServices = servicios.filter(
     (s) => s.activo !== false || form.servicio_ids.includes(s.id),
@@ -160,38 +166,54 @@ export function QuickBookingSheet({
         {/* Handle móvil */}
         <div className="mx-auto mt-2.5 h-1 w-11 shrink-0 rounded-full bg-muted-foreground/30 sm:hidden" />
 
-        {/* Cabecera + resumen compacto */}
-        <div className="shrink-0 border-b border-border/60 bg-card px-4 py-3.5 sm:px-5">
+        {/* Cabecera + resumen compacto (tocar cualquiera de las 3 píldoras despliega el editor de fecha/hora) */}
+        <div className="shrink-0 border-b border-border/60 bg-card px-4 py-3 sm:px-5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <h2 id="cita-dialog-title" className="text-lg font-black text-foreground">
+              <h2 id="cita-dialog-title" className="text-lg font-bold tracking-tight text-foreground">
                 {editingId ? 'Editar cita' : 'Nueva cita'}
               </h2>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
                 {form.fecha && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-foreground">
+                  <button
+                    type="button"
+                    data-compact-chip
+                    onClick={() => setScheduleExpanded((v) => !v)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-secondary/50 px-2 text-foreground transition-colors hover:bg-secondary"
+                  >
                     <CalendarDays className="size-3 text-primary" />
-                    {formatAppointmentDate(form.fecha)}
-                  </span>
+                    <span>{formatAppointmentDate(form.fecha)}</span>
+                  </button>
                 )}
                 {form.hora && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/14 px-2 py-0.5 font-bold text-foreground">
+                  <button
+                    type="button"
+                    data-compact-chip
+                    onClick={() => setScheduleExpanded((v) => !v)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-primary/30 bg-primary/14 px-2 font-bold text-foreground transition-colors hover:bg-primary/20"
+                  >
                     <Clock className="size-3 text-primary" />
-                    {formatTime12Hour(form.hora)}
-                  </span>
+                    <span className="tabular-nums">{formatTime12Hour(form.hora)}</span>
+                  </button>
                 )}
                 {form.empleado_id && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-foreground">
+                  <button
+                    type="button"
+                    data-compact-chip
+                    onClick={() => setScheduleExpanded((v) => !v)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-secondary/50 px-2 text-foreground transition-colors hover:bg-secondary"
+                  >
                     <Scissors className="size-3 text-primary" />
-                    {selectedStaffName}
-                  </span>
+                    <span>{selectedStaffName}</span>
+                  </button>
                 )}
               </div>
             </div>
             <button
               type="button"
+              data-compact-chip
               onClick={onClose}
-              className="flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               aria-label="Cerrar modal"
             >
               <X className="size-5" />
@@ -395,6 +417,7 @@ export function QuickBookingSheet({
                       <button
                         key={c.id}
                         type="button"
+                        data-compact-chip
                         onClick={() => {
                           setForm((prev) => ({
                             ...prev,
@@ -405,7 +428,7 @@ export function QuickBookingSheet({
                           setClienteBusqueda(c.nombre);
                           setClienteDropdownOpen(false);
                         }}
-                        className="min-h-8 shrink-0 rounded-full border border-border bg-secondary/45 px-2.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/45 hover:bg-primary/10"
+                        className="h-8 shrink-0 rounded-full border border-border bg-secondary/45 px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary/45 hover:bg-primary/10"
                       >
                         {c.nombre}
                       </button>
@@ -439,12 +462,13 @@ export function QuickBookingSheet({
                     <button
                       key={s.id}
                       type="button"
+                      data-compact-chip
                       aria-pressed={selected}
                       onClick={() => toggleServiceChip(s)}
                       className={cn(
-                        'inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-all active:scale-95',
+                        'inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all active:scale-95',
                         selected
-                          ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                          ? 'border-primary bg-primary text-primary-foreground shadow-xs font-bold'
                           : 'border-border bg-card text-foreground hover:border-primary/45 hover:bg-primary/5',
                       )}
                     >
@@ -459,7 +483,7 @@ export function QuickBookingSheet({
                       <span>{s.nombre}</span>
                       <span
                         className={cn(
-                          'text-[10px] font-semibold',
+                          'text-[10px] font-semibold tabular-nums',
                           selected ? 'opacity-80' : 'text-muted-foreground',
                         )}
                       >
@@ -471,36 +495,38 @@ export function QuickBookingSheet({
               </div>
             )}
 
-            {/* Select accesible para añadir servicio adicional o catálogos extensos */}
-            <select
-              aria-label="Agregar servicio"
-              value=""
-              onChange={(e) => {
-                const val = e.target.value;
-                if (!val) return;
-                const s = servicios.find((srv) => srv.id === val);
-                setForm((prev) => {
-                  const isFirstWithSlotDuration =
-                    prev.servicio_ids.length === 0 && prev.servicio_duraciones.length === 1;
-                  const newDurations = isFirstWithSlotDuration
-                    ? [prev.servicio_duraciones[0]]
-                    : [...prev.servicio_duraciones, s ? s.duracion : 30];
-                  return {
-                    ...prev,
-                    servicio_ids: [...prev.servicio_ids, val],
-                    servicio_duraciones: newDurations,
-                  };
-                });
-              }}
-              className="min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
-            >
-              <option value="">+ Agregar otro servicio del catálogo...</option>
-              {activeServices.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.nombre} ({s.duracion} min)
-                </option>
-              ))}
-            </select>
+            {/* Select accesible solo si el catálogo supera los 10 chips visibles */}
+            {activeServices.length > 10 && (
+              <select
+                aria-label="Agregar servicio"
+                value=""
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) return;
+                  const s = servicios.find((srv) => srv.id === val);
+                  setForm((prev) => {
+                    const isFirstWithSlotDuration =
+                      prev.servicio_ids.length === 0 && prev.servicio_duraciones.length === 1;
+                    const newDurations = isFirstWithSlotDuration
+                      ? [prev.servicio_duraciones[0]]
+                      : [...prev.servicio_duraciones, s ? s.duracion : 30];
+                    return {
+                      ...prev,
+                      servicio_ids: [...prev.servicio_ids, val],
+                      servicio_duraciones: newDurations,
+                    };
+                  });
+                }}
+                className="min-h-10 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
+              >
+                <option value="">+ Agregar otro servicio del catálogo...</option>
+                {activeServices.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.nombre} ({s.duracion} min)
+                  </option>
+                ))}
+              </select>
+            )}
 
             {/* Ajuste de duración solo para servicios seleccionados */}
             {form.servicio_ids.length > 0 && (
@@ -579,115 +605,168 @@ export function QuickBookingSheet({
           </div>
 
           {/* ─── PASO 3: PROFESIONAL, FECHA Y HORARIO INTELIGENTE ─────────── */}
-          <div className="space-y-3">
-            <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              3. Cuándo y con quién *
-            </label>
-
-            {/* Profesional */}
-            {visibleStaff.length > 1 && user?.rol !== 'EMPLEADO' ? (
-              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                {visibleStaff.map((emp) => {
-                  const active = form.empleado_id === emp.id;
-                  const first = emp.nombre.split(' ')[0];
-                  return (
-                    <button
-                      key={emp.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setForm((prev) => ({ ...prev, empleado_id: emp.id, hora: '' }))}
-                      className={cn(
-                        'inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition-all',
-                        active
-                          ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                          : 'border-border bg-card text-foreground hover:bg-secondary',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'flex size-5 items-center justify-center rounded-full text-[10px] font-black',
-                          active ? 'bg-black/15' : 'bg-primary/15 text-primary',
-                        )}
-                      >
-                        {first.charAt(0).toUpperCase()}
-                      </span>
-                      <span>{first}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <select
-                value={form.empleado_id}
-                onChange={(e) => setForm((prev) => ({ ...prev, empleado_id: e.target.value, hora: '' }))}
-                required
-                disabled={user?.rol === 'EMPLEADO'}
-                className="min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm disabled:opacity-80"
-              >
-                <option value="">Seleccionar profesional...</option>
-                {visibleStaff.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.nombre}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {/* Accesos rápidos de fecha + input fecha */}
-            <div className="grid grid-cols-3 gap-1.5">
-              {dateShortcuts.map((s) => (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                3. Cuándo y con quién *
+              </label>
+              {isScheduleComplete && (
                 <button
-                  key={s.id}
                   type="button"
-                  aria-pressed={form.fecha === s.date}
-                  onClick={() => setForm((prev) => ({ ...prev, fecha: s.date, hora: '' }))}
-                  className={cn(
-                    'min-h-10 rounded-xl border text-xs font-bold transition-all',
-                    form.fecha === s.date
-                      ? 'border-primary bg-primary/15 text-foreground'
-                      : 'border-border bg-secondary/35 text-muted-foreground hover:text-foreground',
-                  )}
+                  data-compact-chip
+                  onClick={() => setScheduleExpanded((v) => !v)}
+                  className="text-xs font-bold text-primary hover:underline"
                 >
-                  {s.label}
+                  {showScheduleEditor ? 'Ocultar horario' : 'Cambiar hora o fecha'}
                 </button>
-              ))}
+              )}
             </div>
 
-            <Input
-              type="date"
-              value={form.fecha}
-              onChange={(e) => setForm((prev) => ({ ...prev, fecha: e.target.value, hora: '' }))}
-              required
-              className="min-h-11"
-            />
-
-            {/* Selector de hora con chips libres */}
-            {form.fecha && form.empleado_id && (
-              <div className="rounded-2xl border border-border/70 bg-secondary/20 p-3.5">
-                <AppointmentTimeSelector
-                  empleadoId={form.empleado_id}
-                  fecha={form.fecha}
-                  servicioId={form.servicio_ids[0]}
-                  duracionTotal={totalDuration}
-                  selectedTime={form.hora}
-                  onTimeSelect={(h) => setForm((prev) => ({ ...prev, hora: h }))}
-                  excludeCitaId={editingId}
-                />
-              </div>
+            {!showScheduleEditor && isScheduleComplete && (
+              <button
+                type="button"
+                data-compact-chip
+                onClick={() => setScheduleExpanded(true)}
+                className="flex w-full items-center justify-between gap-2 rounded-2xl border border-border/80 bg-secondary/30 px-3.5 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-secondary/50"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-foreground">
+                    {formatAppointmentDate(form.fecha)} ·{' '}
+                    <span className="text-primary tabular-nums">{formatTime12Hour(form.hora)}</span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Profesional: <strong className="text-foreground">{selectedStaffName}</strong>
+                    {totalDuration > 0 ? ` · ${totalDuration} min` : ''}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-bold text-foreground">
+                  Editar
+                </span>
+              </button>
             )}
+
+            {/* Editor completo: siempre montado cuando falta hora o el usuario pidió cambiar */}
+            <div className={cn('space-y-2.5', !showScheduleEditor && 'hidden')}>
+              {/* Profesional */}
+              {visibleStaff.length > 1 && user?.rol !== 'EMPLEADO' ? (
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                  {visibleStaff.map((emp) => {
+                    const active = form.empleado_id === emp.id;
+                    const first = emp.nombre.split(' ')[0];
+                    return (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        data-compact-chip
+                        aria-pressed={active}
+                        onClick={() => setForm((prev) => ({ ...prev, empleado_id: emp.id, hora: '' }))}
+                        className={cn(
+                          'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition-all',
+                          active
+                            ? 'border-primary bg-primary text-primary-foreground shadow-xs font-bold'
+                            : 'border-border bg-card text-foreground hover:bg-secondary',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'flex size-5 items-center justify-center rounded-full text-[10px] font-black',
+                            active ? 'bg-black/15' : 'bg-primary/15 text-primary',
+                          )}
+                        >
+                          {first.charAt(0).toUpperCase()}
+                        </span>
+                        <span>{first}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <select
+                  value={form.empleado_id}
+                  onChange={(e) => setForm((prev) => ({ ...prev, empleado_id: e.target.value, hora: '' }))}
+                  required
+                  disabled={user?.rol === 'EMPLEADO'}
+                  className="min-h-10 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm disabled:opacity-80"
+                >
+                  <option value="">Seleccionar profesional...</option>
+                  {visibleStaff.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.nombre}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {/* Accesos rápidos de fecha + input fecha */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {dateShortcuts.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    data-compact-chip
+                    aria-pressed={form.fecha === s.date}
+                    onClick={() => setForm((prev) => ({ ...prev, fecha: s.date, hora: '' }))}
+                    className={cn(
+                      'h-8 rounded-lg border text-xs font-bold transition-all',
+                      form.fecha === s.date
+                        ? 'border-primary bg-primary/15 text-foreground'
+                        : 'border-border bg-secondary/35 text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+
+              <Input
+                type="date"
+                value={form.fecha}
+                onChange={(e) => setForm((prev) => ({ ...prev, fecha: e.target.value, hora: '' }))}
+                required
+                className="min-h-10"
+              />
+
+              {/* Selector de hora compacto con pestañas Mañana / Tarde / Noche */}
+              {form.fecha && form.empleado_id && (
+                <div className="rounded-2xl border border-border/70 bg-secondary/20 p-3">
+                  <AppointmentTimeSelector
+                    empleadoId={form.empleado_id}
+                    fecha={form.fecha}
+                    servicioId={form.servicio_ids[0]}
+                    duracionTotal={totalDuration}
+                    selectedTime={form.hora}
+                    onTimeSelect={(h) => setForm((prev) => ({ ...prev, hora: h }))}
+                    excludeCitaId={editingId}
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Notas opcionales */}
+          {/* Notas opcionales discretas */}
           <div>
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Notas (opcional)
-            </label>
-            <Input
-              className="min-h-11"
-              value={form.notas}
-              onChange={(e) => setForm((prev) => ({ ...prev, notas: e.target.value }))}
-              placeholder="Ej. Fade bajo con navaja, prefiere sin cera..."
-            />
+            {showNotesInput ? (
+              <>
+                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Notas (opcional)
+                </label>
+                <Input
+                  className="min-h-10"
+                  value={form.notas}
+                  onChange={(e) => setForm((prev) => ({ ...prev, notas: e.target.value }))}
+                  placeholder="Ej. Fade bajo con navaja, prefiere sin cera..."
+                />
+              </>
+            ) : (
+              <button
+                type="button"
+                data-compact-chip
+                onClick={() => setNotesExpanded(true)}
+                className="text-xs font-semibold text-muted-foreground hover:text-primary"
+              >
+                + Agregar nota opcional
+              </button>
+            )}
           </div>
         </form>
 

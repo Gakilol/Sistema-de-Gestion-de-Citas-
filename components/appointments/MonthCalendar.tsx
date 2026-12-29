@@ -93,6 +93,7 @@ const MonthDayCell = memo(function MonthDayCell({
         <div className="agenda-month-pills">
           {visibleBookings.map((appointment) => {
             const firstName = appointment.cliente_nombre.trim().split(' ')[0] || appointment.cliente_nombre;
+            const compactTime = appointment.hora.replace(/^0/, '');
             return (
               <button
                 type="button"
@@ -106,7 +107,7 @@ const MonthDayCell = memo(function MonthDayCell({
                   onOpenBooking(appointment);
                 }}
               >
-                <time>{appointment.hora}</time> <span>{firstName}</span>
+                <time>{compactTime}</time> <span>{firstName}</span>
               </button>
             );
           })}
