@@ -2,18 +2,73 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
 import { getJwtSecret } from '@/lib/security-secrets';
+import { FOUNDER_NEGOCIO_ID } from '@/lib/tenant/constants';
+
+const ALLOWED_MOBILE_ORIGINS = new Set([
+  'capacitor://localhost',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+
+export function getAllowedCorsOrigin(req: NextRequest): string | null {
+  const origin = req.headers.get('origin');
+  if (!origin) return null;
+  if (origin === req.nextUrl.origin) return origin;
+  if (ALLOWED_MOBILE_ORIGINS.has(origin)) return origin;
+  const configured = process.env.ALLOWED_MOBILE_ORIGINS?.split(',').map((o) => o.trim()).filter(Boolean) ?? [];
+  if (configured.includes(origin)) return origin;
+  return null;
+}
+
+function attachCorsHeaders(res: NextResponse, origin: string | null): NextResponse {
+  if (!origin) return res;
+  res.headers.set('Access-Control-Allow-Origin', origin);
+  res.headers.set('Access-Control-Allow-Credentials', 'true');
+  res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Platform, X-Device-Token');
+  res.headers.set('Vary', 'Origin');
+  return res;
+}
+
+function readAuthToken(req: NextRequest): string | undefined {
+  const authHeader = req.headers.get('authorization');
+  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  return req.cookies.get('access_token')?.value;
+}
 
 export async function proxy(req: NextRequest) {
-  const token = req.cookies.get('access_token')?.value;
   const path = req.nextUrl.pathname;
+  const corsOrigin = path.startsWith('/api/') ? getAllowedCorsOrigin(req) : null;
+
+  // Preflight CORS para clientes Capacitor / móviles
+  if (req.method === 'OPTIONS' && path.startsWith('/api/')) {
+    return attachCorsHeaders(new NextResponse(null, { status: 204 }), corsOrigin);
+  }
+
+  const token = readAuthToken(req);
   const jwtSecret = getJwtSecret();
 
   // Rutas y APIs públicas excluidas de protección por token
   const isPublicPath =
     path === '/login' ||
+    path === '/registro' ||
+    path === '/descargar' ||
     path === '/olvide-contrasena' ||
     path === '/restablecer-contrasena' ||
+    path === '/manifest.webmanifest' ||
+    path === '/sw.js' ||
+    path.startsWith('/invitacion/') ||
     path.startsWith('/api/auth') ||
+    path.startsWith('/api/onboarding/') ||
+    path.startsWith('/api/invitaciones/publica') ||
+    path.startsWith('/api/invitaciones/aceptar') ||
+    path.startsWith('/api/suscripcion/webhook') ||
+    path.startsWith('/api/cron/') ||
     path.startsWith('/cita/calendario/') || // Página pública de calendario (protegida por HMAC)
     path.startsWith('/api/cita/calendario/') || // API pública de calendario (protegida por HMAC)
     path.startsWith('/_next') ||
@@ -24,36 +79,35 @@ export async function proxy(req: NextRequest) {
     path === '/icon.svg';
 
   if (isPublicPath) {
-    // Si hay un token válido e intentan ingresar al /login, los enviamos directo al dashboard
     if (token && path === '/login' && jwtSecret) {
       try {
         await jwtVerify(token, new TextEncoder().encode(jwtSecret));
-        return NextResponse.redirect(new URL('/dashboard', req.url));
+        return NextResponse.redirect(new URL('/citas', req.url));
       } catch {
-        // Si el token es inválido, dejamos que continúe al login y limpiamos la cookie
         const response = NextResponse.next();
         response.cookies.delete('access_token');
         return response;
       }
     }
-    return NextResponse.next();
+    return attachCorsHeaders(NextResponse.next(), corsOrigin);
   }
 
-  // Si el JWT_SECRET no está configurado en entorno, rechazar todo en rutas protegidas
   if (!jwtSecret) {
     console.error('[SECURITY_CONFIGURATION] JWT_SECRET is not configured. Rejecting protected requests.');
     if (path.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Configuración de seguridad incorrecta' }, { status: 503 });
+      return attachCorsHeaders(
+        NextResponse.json({ error: 'Configuración de seguridad incorrecta' }, { status: 503 }),
+        corsOrigin,
+      );
     }
     const loginUrl = new URL('/login', req.url);
     loginUrl.searchParams.set('redirect', path);
     return NextResponse.redirect(loginUrl);
   }
 
-  // Rutas privadas: Si no hay token
   if (!token) {
     if (path.startsWith('/api/')) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+      return attachCorsHeaders(NextResponse.json({ error: 'No autorizado' }, { status: 401 }), corsOrigin);
     }
     const loginUrl = new URL('/login', req.url);
     loginUrl.searchParams.set('redirect', path);
@@ -63,57 +117,72 @@ export async function proxy(req: NextRequest) {
   try {
     const { payload } = await jwtVerify(token, new TextEncoder().encode(jwtSecret));
     const userRole = payload.rol as string;
+    const negocioId = (payload.negocioId as string | undefined) || FOUNDER_NEGOCIO_ID;
 
-    // Solo ADMIN, EMPLEADO o TECH_SUPPORT tienen acceso, si no, lo rechazamos
     const allowedRoles = ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'];
     if (!allowedRoles.includes(userRole)) {
       if (path.startsWith('/api/')) {
-        return NextResponse.json({ error: 'Rol no autorizado' }, { status: 403 });
+        return attachCorsHeaders(NextResponse.json({ error: 'Rol no autorizado' }, { status: 403 }), corsOrigin);
       }
       return NextResponse.redirect(new URL('/login', req.url));
     }
 
-    // ─── Protección adicional: /reportes y /api/reportes solo para ADMIN y TECH_SUPPORT
     const reportesRestringidos = ['ADMIN', 'TECH_SUPPORT'];
     const isReportesPath = path.startsWith('/reportes') || path.startsWith('/api/reportes');
     if (isReportesPath && !reportesRestringidos.includes(userRole)) {
       if (path.startsWith('/api/')) {
-        return NextResponse.json({ error: 'Acceso denegado. Solo ADMIN y TECH_SUPPORT pueden acceder a los reportes.' }, { status: 403 });
+        return attachCorsHeaders(
+          NextResponse.json({ error: 'Acceso denegado. Solo ADMIN y TECH_SUPPORT pueden acceder a los reportes.' }, { status: 403 }),
+          corsOrigin,
+        );
       }
       return NextResponse.redirect(new URL('/dashboard', req.url));
     }
 
-    // ─── Protección adicional: /auditoria y /api/auditoria solo para ADMIN y TECH_SUPPORT
     const isAuditoriaPath = path.startsWith('/auditoria') || path.startsWith('/api/auditoria');
     if (isAuditoriaPath && !reportesRestringidos.includes(userRole)) {
       if (path.startsWith('/api/')) {
-        return NextResponse.json({ error: 'Acceso denegado. Solo ADMIN y TECH_SUPPORT pueden acceder a la auditoría.' }, { status: 403 });
+        return attachCorsHeaders(
+          NextResponse.json({ error: 'Acceso denegado. Solo ADMIN y TECH_SUPPORT pueden acceder a la auditoría.' }, { status: 403 }),
+          corsOrigin,
+        );
       }
       return NextResponse.redirect(new URL('/dashboard', req.url));
     }
 
-    // ─── SEGURIDAD CRÍTICA: Eliminar cualquier cabecera x-user-* que el cliente
-    // pudiera enviar para suplantar identidad (header spoofing). Solo inyectamos
-    // los valores que nosotros hemos verificado criptográficamente del JWT.
+    if (path.startsWith('/api/admin') && userRole !== 'TECH_SUPPORT') {
+      return attachCorsHeaders(
+        NextResponse.json({ error: 'Acceso restringido a soporte técnico.' }, { status: 403 }),
+        corsOrigin,
+      );
+    }
+
+    // Eliminar cualquier cabecera x-user-* / x-negocio-id entrante para prevenir spoofing
     const requestHeaders = new Headers(req.headers);
     requestHeaders.delete('x-user-id');
     requestHeaders.delete('x-user-role');
     requestHeaders.delete('x-user-email');
+    requestHeaders.delete('x-negocio-id');
 
-    // Inyectar datos del usuario verificados criptográficamente desde el JWT
     requestHeaders.set('x-user-id', payload.id as string);
     requestHeaders.set('x-user-role', userRole);
     requestHeaders.set('x-user-email', payload.email as string);
+    requestHeaders.set('x-negocio-id', negocioId);
 
-    return NextResponse.next({
-      request: {
-        headers: requestHeaders,
-      },
-    });
+    return attachCorsHeaders(
+      NextResponse.next({
+        request: {
+          headers: requestHeaders,
+        },
+      }),
+      corsOrigin,
+    );
   } catch {
-    // Token inválido o expirado
     if (path.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Token inválido o expirado' }, { status: 401 });
+      return attachCorsHeaders(
+        NextResponse.json({ error: 'Token inválido o expirado' }, { status: 401 }),
+        corsOrigin,
+      );
     }
 
     const loginUrl = new URL('/login', req.url);
@@ -124,7 +193,6 @@ export async function proxy(req: NextRequest) {
   }
 }
 
-// Configuración de rutas que intercepta Next.js
 export const config = {
   matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 };

@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { requireReporteRole, parseReportFilters, safeRate } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters, safeRate } from '@/lib/reportes-utils';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
   const { filters } = parsed;
 
   try {
-    const baseWhere = { fecha: { gte: filters.from, lte: filters.to } };
+    const baseWhere = { negocioId, fecha: { gte: filters.from, lte: filters.to } };
 
     // Performance by professional
     const empleadoGroupBy = await prisma.cita.groupBy({

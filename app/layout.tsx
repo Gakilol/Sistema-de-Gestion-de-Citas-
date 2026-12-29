@@ -1,20 +1,38 @@
-import type { Metadata } from 'next'
-import { Analytics } from '@vercel/analytics/next'
-import { Toaster } from 'sonner'
-import { ThemeProvider } from 'next-themes'
-import { AuthProvider } from '@/components/providers/auth-provider'
-import { BRAND } from '@/lib/brand'
-import './globals.css'
+import type { Metadata, Viewport } from 'next';
+import { Analytics } from '@vercel/analytics/next';
+import { Toaster } from 'sonner';
+import { ThemeProvider } from 'next-themes';
+import { AuthProvider } from '@/components/providers/auth-provider';
+import { PwaBootstrap } from '@/components/mobile/PwaBootstrap';
+import { BRAND } from '@/lib/brand';
+import './globals.css';
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 1,
+  viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: dark)', color: '#080808' },
+    { media: '(prefers-color-scheme: light)', color: '#f7f7f4' },
+  ],
+};
 
 export const metadata: Metadata = {
   title: {
-    template: `%s — ${BRAND.productName}`,
-    default: `${BRAND.productName} — ${BRAND.descriptor}`,
+    template: `%s — ${BRAND.appName}`,
+    default: `${BRAND.appName} — Agenda móvil para barberías y salones`,
   },
   description:
-    `Agenda y gestión profesional para ${BRAND.businessName} ${BRAND.descriptor}.`,
-  keywords: ['barbería', 'salón', 'gestión de citas', 'barbero', 'estilista'],
-  authors: [{ name: 'HAIR STYLE Salón & Barber' }],
+    'Agenda visual estilo calendario, clientes, equipo e inteligencia artificial para barberías y salones en tu celular.',
+  keywords: ['barbería', 'salón', 'gestión de citas', 'barbero', 'estilista', 'app de citas'],
+  authors: [{ name: BRAND.appName }],
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: BRAND.appName,
+  },
   icons: {
     icon: [
       { url: '/icon-light-32x32.png', media: '(prefers-color-scheme: light)' },
@@ -23,7 +41,7 @@ export const metadata: Metadata = {
     ],
     apple: '/apple-icon.png',
   },
-}
+};
 
 export default function RootLayout({
   children,
@@ -39,6 +57,7 @@ export default function RootLayout({
         >
           <AuthProvider>
             {children}
+            <PwaBootstrap />
           </AuthProvider>
           <Toaster
             position="top-right"
@@ -56,5 +75,5 @@ export default function RootLayout({
         {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>
     </html>
-  )
+  );
 }

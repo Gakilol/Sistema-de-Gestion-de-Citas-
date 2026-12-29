@@ -107,21 +107,24 @@ export function validateExactAppointmentTime(
   return { valida: true, motivo: 'Disponible' };
 }
 
-let cachedConfig: any = null;
-let cachedConfigTimestamp = 0;
-const CONFIG_CACHE_TTL = 30000; // 30 segundos
+const configCacheByTenant = new Map<string, { config: any; timestamp: number }>();
+const CONFIG_CACHE_TTL = 30000;
 
-async function getConfiguracionCached(dbClient: any = prisma) {
+async function getConfiguracionCached(negocioId: string, dbClient: any = prisma) {
   const now = Date.now();
-  if (cachedConfig && (now - cachedConfigTimestamp < CONFIG_CACHE_TTL)) {
-    return cachedConfig;
+  const cached = configCacheByTenant.get(negocioId);
+  if (cached && now - cached.timestamp < CONFIG_CACHE_TTL) {
+    return cached.config;
   }
-  const config = await dbClient.configuracion.findUnique({ where: { id: 'default' } });
+  const config =
+    (await dbClient.configuracion.findUnique({ where: { negocioId } }).catch(() => null)) ||
+    (negocioId === '00000000-0000-4000-8000-000000000001'
+      ? await dbClient.configuracion.findUnique({ where: { id: 'default' } }).catch(() => null)
+      : null);
   if (config) {
-    cachedConfig = config;
-    cachedConfigTimestamp = now;
+    configCacheByTenant.set(negocioId, { config, timestamp: now });
   }
-  return config || cachedConfig;
+  return config || cached?.config || null;
 }
 
 // ─── Cálculo completo de disponibilidad ─────────────────────────────────────
@@ -206,7 +209,8 @@ export async function calculateAppointmentAvailability(
     domingo:   { activo: false, inicio: '09:00', fin: '13:00' },
   };
 
-  const config = await getConfiguracionCached(dbClient);
+  const tenantId = empleado.negocioId || '00000000-0000-4000-8000-000000000001';
+  const config = await getConfiguracionCached(tenantId, dbClient);
   const horariosGlobales = (config?.horarios as any) || DEFAULT_HORARIOS_GLOBALES;
   const configDia = horariosGlobales[diaNombre] || DEFAULT_HORARIOS_GLOBALES[diaNombre];
 

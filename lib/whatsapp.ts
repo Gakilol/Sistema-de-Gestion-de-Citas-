@@ -15,6 +15,7 @@ export interface CitaWA {
   duracion?: number;
   estado?: string;
   notas?: string | null;
+  businessName?: string | null;
 }
 
 const SALON_NAME = 'HAIR STYLE Salon & Barber';
@@ -27,10 +28,15 @@ function fmtFecha(d: string | Date): string {
   return formatDBDateLong(d);
 }
 
+function resolveSalonName(businessName?: string | null): string {
+  const clean = businessName?.trim();
+  return clean || SALON_NAME;
+}
+
 //// ─── Confirmación de cita ───────────────────────────────────────────────────
 export function mensajeConfirmacion(cita: CitaWA): string {
   const lines = [
-    `${SALON_NAME}`,
+    resolveSalonName(cita.businessName),
     ``,
     `Hola ${cita.cliente_nombre},`,
     `Su cita ha sido confirmada con éxito. Aquí están los detalles:`,
@@ -48,7 +54,7 @@ export function mensajeConfirmacion(cita: CitaWA): string {
 // ─── Recordatorio ───────────────────────────────────────────────────────────
 export function mensajeRecordatorio(cita: AppointmentNotification): string {
   const lines = [
-    `${SALON_NAME}`,
+    resolveSalonName(cita.businessName),
     ``,
     `Hola ${cita.cliente_nombre}, le recordamos su cita:`,
     ``,
@@ -64,7 +70,7 @@ export function mensajeRecordatorio(cita: AppointmentNotification): string {
 // ─── Recordatorio 1 Hora Antes ───────────────────────────────────────────────
 export function mensajeRecordatorioUnaHora(cita: CitaWA): string {
   const lines = [
-    `${SALON_NAME}`,
+    resolveSalonName(cita.businessName),
     ``,
     `Hola ${cita.cliente_nombre},`,
     `Le recordamos que su cita está programada para hoy:`,
@@ -79,7 +85,7 @@ export function mensajeRecordatorioUnaHora(cita: CitaWA): string {
 // ─── Cancelación ────────────────────────────────────────────────────────────
 export function mensajeCancelacion(cita: CitaWA): string {
   return [
-    `${SALON_NAME}`,
+    resolveSalonName(cita.businessName),
     ``,
     `Hola ${cita.cliente_nombre},`,
     `Su cita del ${fmtFecha(cita.fecha)} a las ${formatTime12Hour(cita.hora)} ha sido cancelada.`,
@@ -92,7 +98,7 @@ export function mensajeCancelacion(cita: CitaWA): string {
 // ─── Reprogramación ─────────────────────────────────────────────────────────
 export function mensajeReprogramacion(cita: CitaWA): string {
   return [
-    `${SALON_NAME}`,
+    resolveSalonName(cita.businessName),
     ``,
     `Hola ${cita.cliente_nombre},`,
     `Su cita ha sido reprogramada:`,
@@ -118,12 +124,12 @@ export function urlWhatsAppConfirmacion(cita: CitaWA): string | null {
   return generarEnlaceWA(cita.cliente_telefono, mensajeConfirmacion(cita));
 }
 
-type AppointmentNotification = Pick<CitaWA, 'cliente_nombre' | 'cliente_telefono' | 'fecha' | 'hora'>;
+type AppointmentNotification = Pick<CitaWA, 'cliente_nombre' | 'cliente_telefono' | 'fecha' | 'hora' | 'businessName'>;
 
 export function urlWhatsAppCitaAgendada(cita: AppointmentNotification): string | null {
   if (!cita.cliente_telefono) return null;
   return generarEnlaceWA(cita.cliente_telefono, [
-    SALON_NAME,
+    resolveSalonName(cita.businessName),
     '',
     `Hola ${cita.cliente_nombre}, su cita quedó registrada.`,
     '',
@@ -142,9 +148,9 @@ export function urlWhatsAppCancelacion(cita: CitaWA): string | null {
   return generarEnlaceWA(cita.cliente_telefono, mensajeCancelacion(cita));
 }
 
-export function mensajeEspacioDisponible(params: { cliente_nombre: string; servicio?: string | null; fecha?: string | Date | null; hora?: string | null }): string {
+export function mensajeEspacioDisponible(params: { cliente_nombre: string; servicio?: string | null; fecha?: string | Date | null; hora?: string | null; businessName?: string | null }): string {
   return [
-    `Hola ${params.cliente_nombre}, somos de ${SALON_NAME}.`,
+    `Hola ${params.cliente_nombre}, somos de ${resolveSalonName(params.businessName)}.`,
     '',
     `Se liberó un espacio${params.servicio ? ` para ${params.servicio}` : ''}${params.fecha ? ` el ${fmtFecha(params.fecha)}` : ''}${params.hora ? ` a las ${formatTime12Hour(params.hora)}` : ''}.`,
     'Como estás en nuestra lista de espera, queríamos consultarte primero.',
@@ -153,7 +159,7 @@ export function mensajeEspacioDisponible(params: { cliente_nombre: string; servi
   ].join('\n');
 }
 
-export function urlWhatsAppEspacioDisponible(params: { cliente_nombre: string; cliente_telefono?: string | null; servicio?: string | null; fecha?: string | Date | null; hora?: string | null }): string | null {
+export function urlWhatsAppEspacioDisponible(params: { cliente_nombre: string; cliente_telefono?: string | null; servicio?: string | null; fecha?: string | Date | null; hora?: string | null; businessName?: string | null }): string | null {
   if (!params.cliente_telefono) return null;
   return generarEnlaceWA(params.cliente_telefono, mensajeEspacioDisponible(params));
 }
@@ -165,13 +171,14 @@ export interface InactiveClientWA {
   dias_inactividad: number;
   ultimo_servicio: string;
   empleado_nombre?: string | null;
+  businessName?: string | null;
 }
 
 export function mensajeReactivacion(params: InactiveClientWA): string {
   const lines = [
     `Hola ${params.cliente_nombre}, esperamos que estés muy bien.`,
     ``,
-    `Te recordamos que ya han pasado ${params.dias_inactividad} días desde tu último servicio de ${params.ultimo_servicio} en HAIR STYLE Salon & Barber.`,
+    `Te recordamos que ya han pasado ${params.dias_inactividad} días desde tu último servicio de ${params.ultimo_servicio} en ${resolveSalonName(params.businessName)}.`,
     ``,
     `Si deseas, podemos ayudarte a agendar nuevamente el mismo servicio o cualquier otro que necesites.`,
     ``,

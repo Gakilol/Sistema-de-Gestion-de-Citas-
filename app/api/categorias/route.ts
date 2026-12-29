@@ -2,7 +2,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { z } from 'zod';
 import { logLegacyAudit } from '@/lib/audit/legacy-audit';
-import { getUserContext } from '@/lib/auth-helpers';
+import { requireTenantContext } from '@/lib/auth-helpers';
 
 const CreateCategoriaSchema = z.object({
   nombre: z.string().min(1, 'El nombre es obligatorio').max(100).trim(),
@@ -13,13 +13,17 @@ const CreateCategoriaSchema = z.object({
 
 export async function GET(req: NextRequest) {
   try {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
+      return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
+    }
     const onlyActive = req.nextUrl.searchParams.get('activo') === 'true';
     const categorias = await prisma.categoria.findMany({
-      where: onlyActive ? { activo: true } : undefined,
-      orderBy: [
-        { orden: 'asc' },
-        { nombre: 'asc' }
-      ]
+      where: {
+        negocioId: ctx.negocioId,
+        ...(onlyActive ? { activo: true } : {}),
+      },
+      orderBy: [{ orden: 'asc' }, { nombre: 'asc' }],
     });
     return NextResponse.json({ categorias }, { status: 200 });
   } catch (error: any) {
@@ -30,8 +34,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { userId, userRole } = getUserContext(req);
-    if (userRole !== 'ADMIN' && userRole !== 'TECH_SUPPORT') {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
+      return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
+    }
+    if (ctx.userRole !== 'ADMIN' && ctx.userRole !== 'TECH_SUPPORT') {
       return NextResponse.json({ error: 'Solo los administradores y soporte técnico pueden crear categorías' }, { status: 403 });
     }
 
@@ -44,15 +51,14 @@ export async function POST(req: NextRequest) {
     if (!parseResult.success) {
       return NextResponse.json(
         { error: 'Datos de categoría inválidos', detalles: parseResult.error.flatten().fieldErrors },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     const { nombre, color, orden, activo } = parseResult.data;
 
-    // Verificar si ya existe una categoría con ese nombre
-    const existente = await prisma.categoria.findUnique({
-      where: { nombre }
+    const existente = await prisma.categoria.findFirst({
+      where: { negocioId: ctx.negocioId, nombre },
     });
 
     if (existente) {
@@ -61,6 +67,7 @@ export async function POST(req: NextRequest) {
 
     const categoria = await prisma.categoria.create({
       data: {
+        negocioId: ctx.negocioId,
         nombre,
         color,
         orden,
@@ -73,7 +80,7 @@ export async function POST(req: NextRequest) {
       entidadId: categoria.id,
       accion: 'CREAR',
       detalles: { nombre: categoria.nombre, color: categoria.color },
-      realizadoPor: userId,
+      realizadoPor: ctx.userId,
     });
 
     return NextResponse.json({ categoria, mensaje: 'Categoría creada exitosamente' }, { status: 201 });

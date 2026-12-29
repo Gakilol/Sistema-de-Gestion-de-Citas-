@@ -2,10 +2,22 @@ import { NextResponse, NextRequest } from 'next/server';
 import { ACCESS_TOKEN_TTL_SECONDS, verifyRefreshToken, signToken } from '@/lib/jwt';
 import { prisma } from '@/lib/db';
 import { cleanupRememberedDevicesForUser } from '@/lib/remember-device';
+import { FOUNDER_NEGOCIO_ID } from '@/lib/tenant/constants';
 
 export async function POST(req: NextRequest) {
   try {
-    const refreshToken = req.cookies.get('refresh_token')?.value;
+    let body: { refreshToken?: string; clientType?: string } | null = null;
+    try {
+      body = await req.json();
+    } catch {
+      body = null;
+    }
+
+    const platformHeader = req.headers.get('x-client-platform') || '';
+    const isMobileClient =
+      body?.clientType === 'mobile' || platformHeader.toLowerCase().startsWith('capacitor-');
+
+    const refreshToken = req.cookies.get('refresh_token')?.value || body?.refreshToken;
 
     if (!refreshToken) {
       return NextResponse.json({ error: 'Refresh token requerido' }, { status: 401 });
@@ -29,9 +41,14 @@ export async function POST(req: NextRequest) {
       id: empleado.id,
       email: empleado.correo,
       rol: empleado.rol,
+      negocioId: empleado.negocioId || FOUNDER_NEGOCIO_ID,
     });
 
-    const response = NextResponse.json({ mensaje: 'Token renovado' });
+    const response = NextResponse.json(
+      isMobileClient
+        ? { mensaje: 'Token renovado', accessToken: newAccessToken }
+        : { mensaje: 'Token renovado' },
+    );
 
     response.cookies.set('access_token', newAccessToken, {
       httpOnly: true,

@@ -1,24 +1,68 @@
 'use client';
 
+import { buildMobileAuthHeaders, detectClientRuntime, resolveApiUrl } from './platform/runtime';
+import { clearMobileTokens, getMobileTokens, saveMobileTokens } from './platform/secure-storage';
+
 let sessionRenewal: Promise<boolean> | null = null;
 
 async function renewSession(): Promise<boolean> {
   try {
-    const refreshResponse = await fetch('/api/auth/refresh', {
+    const runtime = detectClientRuntime();
+    const isMobile = runtime.isCapacitorNative;
+    const tokens = isMobile ? await getMobileTokens() : {};
+
+    const refreshResponse = await fetch(resolveApiUrl('/api/auth/refresh'), {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: isMobile ? 'include' : 'same-origin',
       cache: 'no-store',
+      headers: isMobile
+        ? { 'Content-Type': 'application/json', 'X-Client-Platform': runtime.platformHeader }
+        : undefined,
+      body: isMobile && tokens.refreshToken
+        ? JSON.stringify({ refreshToken: tokens.refreshToken, clientType: 'mobile' })
+        : undefined,
     });
 
-    if (refreshResponse.ok) return true;
+    if (refreshResponse.ok) {
+      if (isMobile) {
+        const data = await refreshResponse.json().catch(() => null);
+        if (data?.accessToken) {
+          await saveMobileTokens({ accessToken: data.accessToken });
+        }
+      }
+      return true;
+    }
 
-    const autoLoginResponse = await fetch('/api/auth/auto-login', {
+    const autoLoginResponse = await fetch(resolveApiUrl('/api/auth/auto-login'), {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: isMobile ? 'include' : 'same-origin',
       cache: 'no-store',
+      headers: isMobile
+        ? { 'Content-Type': 'application/json', 'X-Client-Platform': runtime.platformHeader }
+        : undefined,
+      body: isMobile && tokens.rememberToken
+        ? JSON.stringify({ rememberToken: tokens.rememberToken, clientType: 'mobile' })
+        : undefined,
     });
 
-    return autoLoginResponse.ok;
+    if (autoLoginResponse.ok) {
+      if (isMobile) {
+        const data = await autoLoginResponse.json().catch(() => null);
+        if (data?.accessToken) {
+          await saveMobileTokens({
+            accessToken: data.accessToken,
+            refreshToken: data.refreshToken,
+            rememberToken: data.rememberToken,
+          });
+        }
+      }
+      return true;
+    }
+
+    if (isMobile) {
+      await clearMobileTokens();
+    }
+    return false;
   } catch {
     return false;
   }
@@ -41,19 +85,40 @@ function isSessionRenewalRequest(input: RequestInfo | URL): boolean {
 }
 
 /**
- * Ejecuta solicitudes autenticadas y recupera una sesión vencida una sola vez.
- * Las solicitudes simultáneas comparten la misma renovación para evitar carreras.
+ * Ejecuta solicitudes autenticadas (web cookies + Capacitor Bearer) y recupera
+ * una sesión vencida una sola vez compartiendo la renovación en curso.
  */
 export async function authFetch(
   input: RequestInfo | URL,
-  init: RequestInit = {}
+  init: RequestInit = {},
 ): Promise<Response> {
-  const requestInit: RequestInit = {
-    ...init,
-    credentials: init.credentials ?? 'same-origin',
+  const runtime = detectClientRuntime();
+  const isMobile = runtime.isCapacitorNative;
+  const target = typeof input === 'string' ? resolveApiUrl(input) : input;
+
+  const buildRequestInit = async (): Promise<RequestInit> => {
+    if (!isMobile) {
+      return {
+        ...init,
+        credentials: init.credentials ?? 'same-origin',
+      };
+    }
+
+    const tokens = await getMobileTokens();
+    const mergedHeaders = new Headers(init.headers);
+    const mobileHeaders = buildMobileAuthHeaders(tokens.accessToken, runtime.platformHeader);
+    for (const [k, v] of Object.entries(mobileHeaders)) {
+      if (!mergedHeaders.has(k)) mergedHeaders.set(k, v);
+    }
+
+    return {
+      ...init,
+      headers: mergedHeaders,
+      credentials: init.credentials ?? 'include',
+    };
   };
 
-  const response = await fetch(input, requestInit);
+  const response = await fetch(target, await buildRequestInit());
 
   if (response.status !== 401 || isSessionRenewalRequest(input)) {
     return response;
@@ -68,5 +133,5 @@ export async function authFetch(
   const renewed = await sessionRenewal;
   if (!renewed) return response;
 
-  return fetch(input, requestInit);
+  return fetch(target, await buildRequestInit());
 }

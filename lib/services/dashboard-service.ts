@@ -4,7 +4,7 @@ import { getBusinessTodayString, parseLocalDateToUTC } from '@/lib/timezone';
 
 export class DashboardService {
   // ─── Dashboard completo con soporte opcional de empleadoId ─────────────
-  static async getDashboardStats(_periodo: 'hoy' | 'semana' | 'mes' = 'mes', empleadoId?: string) {
+  static async getDashboardStats(_periodo: 'hoy' | 'semana' | 'mes' = 'mes', empleadoId?: string, negocioId?: string) {
     // Sincronizar estados de citas de forma automática y JIT antes de computar métricas
 
     const todayStr = getBusinessTodayString();
@@ -24,8 +24,11 @@ export class DashboardService {
     finSemana.setUTCDate(inicioSemana.getUTCDate() + 6);
     finSemana.setUTCHours(23, 59, 59, 999);
 
-    // Filtro base por empleado
-    const filterCita = empleadoId ? { empleado_id: empleadoId } : {};
+    // Filtro base por negocio y empleado
+    const filterCita = {
+      ...(negocioId ? { negocioId } : {}),
+      ...(empleadoId ? { empleado_id: empleadoId } : {}),
+    };
 
     // ── Conteos paralelos ───────────────────────────────────────────────
     const [
@@ -70,8 +73,8 @@ export class DashboardService {
       }),
       // Empleados activos (si es empleado, sólo cuenta 1 o si está activo)
       empleadoId
-        ? prisma.empleado.count({ where: { id: empleadoId, activo: true } })
-        : prisma.empleado.count({ where: { activo: true } }),
+        ? prisma.empleado.count({ where: { id: empleadoId, activo: true, ...(negocioId ? { negocioId } : {}) } })
+        : prisma.empleado.count({ where: { activo: true, ...(negocioId ? { negocioId } : {}) } }),
       // Completadas este mes
       prisma.cita.count({
         where: {
@@ -181,7 +184,7 @@ export class DashboardService {
     }));
 
     // ── Citas últimos 7 días (gráfica) ────────────────────────────
-    const citasChart = await DashboardService.getCitasUltimos7Dias(empleadoId);
+    const citasChart = await DashboardService.getCitasUltimos7Dias(empleadoId, negocioId);
 
     // ── Tasa de completadas ───────────────────────────────────────────
     const tasaCompletadas = totalCitas > 0
@@ -222,7 +225,7 @@ export class DashboardService {
   }
 
   // ─── Citas últimos 7 días ────────────────────────────────────────
-  static async getCitasUltimos7Dias(empleadoId?: string) {
+  static async getCitasUltimos7Dias(empleadoId?: string, negocioId?: string) {
     const todayStr = getBusinessTodayString();
     const [year, month, day] = todayStr.split('-').map(Number);
     const baseDate = new Date(Date.UTC(year, month - 1, day));
@@ -238,6 +241,7 @@ export class DashboardService {
       where: {
         estado: EstadoCita.COMPLETADA,
         fecha: { gte: dias[0], lte: dias[dias.length - 1] },
+        ...(negocioId ? { negocioId } : {}),
         ...(empleadoId ? { empleado_id: empleadoId } : {}),
       },
       _count: { id: true },

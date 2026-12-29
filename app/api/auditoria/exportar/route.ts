@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { checkAuditAuth } from '@/lib/audit/audit-auth';
+import { checkAuditAccessWithPlan } from '@/lib/audit/audit-auth';
 import { logAudit, mapLegacyAuditLogs } from '@/lib/audit/audit-logger';
 import { parseAuditDateRange } from '@/lib/audit/audit-date-range';
 
 export async function GET(req: NextRequest) {
-  const auth = checkAuditAuth(req);
+  const auth = await checkAuditAccessWithPlan(req);
   if ('error' in auth) return auth.error;
 
   const sp = req.nextUrl.searchParams;
@@ -20,6 +20,7 @@ export async function GET(req: NextRequest) {
 
   // Filtros
   const andConditions: any[] = [
+    ...(auth.role !== "TECH_SUPPORT" ? [{ negocioId: auth.negocioId }] : []),
     {
       createdAt: {
         gte: dateRange.start,

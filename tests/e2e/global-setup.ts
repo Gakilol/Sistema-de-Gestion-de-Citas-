@@ -59,9 +59,15 @@ async function seedResponsiveTestData() {
     }
 
     const category = await prisma.categoria.upsert({
-      where: { nombre: 'Servicios E2E' },
+      where: {
+        negocioId_nombre: {
+          negocioId: '00000000-0000-4000-8000-000000000001',
+          nombre: 'Servicios E2E',
+        },
+      },
       update: { activo: true },
       create: {
+        negocioId: '00000000-0000-4000-8000-000000000001',
         nombre: 'Servicios E2E',
         color: '#6366f1',
         activo: true,

@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { Prisma } from '@prisma/client';
-import { requireReporteRole, parseReportFilters, safeRate, computeDelta } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters, safeRate, computeDelta } from '@/lib/reportes-utils';
 import { differenceInDays } from 'date-fns';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
@@ -15,6 +16,7 @@ export async function GET(req: NextRequest) {
   try {
     // Helper to build cita where clause
     const buildWhere = (from: Date, to: Date) => ({
+      negocioId,
       fecha: { gte: from, lte: to },
       ...(filters.empleadoId ? { empleado_id: filters.empleadoId } : {}),
       ...(filters.servicioId  ? { servicio_id: filters.servicioId  } : {}),
@@ -97,7 +99,7 @@ export async function GET(req: NextRequest) {
     const diaSemanaRaw: any[] = await prisma.$queryRaw`
       SELECT EXTRACT(DOW FROM "fecha")::INT AS dow, COUNT(*) AS total
       FROM "Cita"
-      WHERE "fecha" >= ${filters.from} AND "fecha" <= ${filters.to}
+      WHERE "negocioId" = ${negocioId} AND "fecha" >= ${filters.from} AND "fecha" <= ${filters.to}
       ${empleadoFilter} ${servicioFilter}
       GROUP BY dow
       ORDER BY total DESC
@@ -110,7 +112,7 @@ export async function GET(req: NextRequest) {
     const horaMasSolicitadaRaw: any[] = await prisma.$queryRaw`
       SELECT SUBSTRING("hora" FROM 1 FOR 2) AS hora_h, COUNT(*) AS total
       FROM "Cita"
-      WHERE "fecha" >= ${filters.from} AND "fecha" <= ${filters.to}
+      WHERE "negocioId" = ${negocioId} AND "fecha" >= ${filters.from} AND "fecha" <= ${filters.to}
       GROUP BY hora_h
       ORDER BY total DESC
       LIMIT 1
@@ -156,7 +158,7 @@ export async function GET(req: NextRequest) {
     const cancelacionesTardiasRaw: any[] = await prisma.$queryRaw`
       SELECT COUNT(*) AS total
       FROM "Cita"
-      WHERE "estado" = 'CANCELADA'
+      WHERE "negocioId" = ${negocioId} AND "estado" = 'CANCELADA'
         AND "cancelled_at" IS NOT NULL
         AND "fecha" >= ${filters.from}
         AND "fecha" <= ${filters.to}

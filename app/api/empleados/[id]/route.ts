@@ -20,9 +20,10 @@ const PatchEmpleadoSchema = z.object({
 });
 
 // ─── Helper: Verificar que hay al menos otro admin activo ─────────────────────
-async function hasOtherActiveAdmin(excludeId: string): Promise<boolean> {
+async function hasOtherActiveAdmin(excludeId: string, negocioId: string): Promise<boolean> {
   const count = await prisma.empleado.count({
     where: {
+      negocioId,
       rol: 'ADMIN',
       activo: true,
       id: { not: excludeId },
@@ -34,8 +35,10 @@ async function hasOtherActiveAdmin(excludeId: string): Promise<boolean> {
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const empleado = await prisma.empleado.findUnique({
-      where: { id },
+    const { userId, negocioId } = getUserContext(req);
+    if (!userId || !negocioId) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const empleado = await prisma.empleado.findFirst({
+      where: { id, negocioId },
       select: {
         id: true,
         nombre: true,
@@ -62,14 +65,14 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const { userId, userRole, userEmail } = getUserContext(req);
+    const { userId, userRole, userEmail, negocioId } = getUserContext(req);
 
     if (userRole !== 'ADMIN' && userRole !== 'TECH_SUPPORT') {
       return NextResponse.json({ error: 'No tienes permiso para editar empleados' }, { status: 403 });
     }
 
-    const empleadoOriginal = await prisma.empleado.findUnique({
-      where: { id },
+    const empleadoOriginal = await prisma.empleado.findFirst({
+      where: { id, ...(negocioId ? { negocioId } : {}) },
       select: { id: true, nombre: true, correo: true, rol: true, activo: true }
     });
 
@@ -93,7 +96,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
     // Caso 1: Intento de desactivar al último admin
     if (isTargetAdmin && body.activo === false) {
-      const otherAdminExists = await hasOtherActiveAdmin(id);
+      const otherAdminExists = await hasOtherActiveAdmin(id, negocioId || '00000000-0000-4000-8000-000000000001');
       if (!otherAdminExists) {
         return NextResponse.json(
           { error: 'No se puede desactivar al último administrador activo del sistema. Asigne otro administrador primero.' },
@@ -104,7 +107,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
     // Caso 2: Intento de cambiar el rol del último admin a algo que no sea ADMIN
     if (isTargetAdmin && body.rol && body.rol !== 'ADMIN') {
-      const otherAdminExists = await hasOtherActiveAdmin(id);
+      const otherAdminExists = await hasOtherActiveAdmin(id, negocioId || '00000000-0000-4000-8000-000000000001');
       if (!otherAdminExists) {
         return NextResponse.json(
           { error: 'No se puede cambiar el rol del último administrador activo. Asigne otro administrador primero.' },
@@ -185,14 +188,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const { userId, userRole, userEmail } = getUserContext(req);
+    const { userId, userRole, userEmail, negocioId } = getUserContext(req);
 
     if (userRole !== 'ADMIN' && userRole !== 'TECH_SUPPORT') {
       return NextResponse.json({ error: 'No tienes permiso para eliminar empleados' }, { status: 403 });
     }
 
-    const empleado = await prisma.empleado.findUnique({
-      where: { id },
+    const empleado = await prisma.empleado.findFirst({
+      where: { id, ...(negocioId ? { negocioId } : {}) },
       select: { id: true, nombre: true, correo: true, rol: true }
     });
 
@@ -202,7 +205,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
 
     // ─── PROTECCIÓN: No permitir eliminar al último admin activo ──────────────
     if (empleado.rol === 'ADMIN') {
-      const otherAdminExists = await hasOtherActiveAdmin(id);
+      const otherAdminExists = await hasOtherActiveAdmin(id, negocioId || '00000000-0000-4000-8000-000000000001');
       if (!otherAdminExists) {
         return NextResponse.json(
           { error: 'No se puede eliminar al último administrador del sistema. Asigne otro administrador primero.' },

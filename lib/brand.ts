@@ -1,6 +1,7 @@
 export const BRAND = {
+  appName: 'NovaCita',
   productName: 'HAIR STYLE',
   businessName: 'HAIR STYLE',
   descriptor: 'Salón & Barber',
-  version: '1.3.0',
+  version: '2.0.0',
 } as const;

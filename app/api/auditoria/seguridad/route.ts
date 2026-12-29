@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { checkAuditAuth } from '@/lib/audit/audit-auth';
+import { checkAuditAccessWithPlan } from '@/lib/audit/audit-auth';
 
 export async function GET(req: NextRequest) {
-  const auth = checkAuditAuth(req);
+  const auth = await checkAuditAccessWithPlan(req);
   if ('error' in auth) return auth.error;
 
   try {

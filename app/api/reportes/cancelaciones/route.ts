@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { Prisma } from '@prisma/client';
-import { requireReporteRole, parseReportFilters, safeRate, computeDelta } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters, safeRate, computeDelta } from '@/lib/reportes-utils';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
@@ -16,6 +17,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const baseWhere = {
+      negocioId,
       fecha:  { gte: filters.from, lte: filters.to },
       estado: 'CANCELADA' as const,
       ...(filters.empleadoId ? { empleado_id: filters.empleadoId } : {}),
@@ -26,9 +28,9 @@ export async function GET(req: NextRequest) {
 
     const [totalCanceladas, totalCitasPeriodo, prevCanceladas, prevTotal] = await Promise.all([
       prisma.cita.count({ where: baseWhere }),
-      prisma.cita.count({ where: { fecha: { gte: filters.from, lte: filters.to } } }),
-      filters.compare ? prisma.cita.count({ where: { fecha: { gte: filters.fromPrev, lte: filters.toPrev }, estado: 'CANCELADA' } }) : Promise.resolve(0),
-      filters.compare ? prisma.cita.count({ where: { fecha: { gte: filters.fromPrev, lte: filters.toPrev } } }) : Promise.resolve(0),
+      prisma.cita.count({ where: { negocioId, fecha: { gte: filters.from, lte: filters.to } } }),
+      filters.compare ? prisma.cita.count({ where: { negocioId, fecha: { gte: filters.fromPrev, lte: filters.toPrev }, estado: 'CANCELADA' } }) : Promise.resolve(0),
+      filters.compare ? prisma.cita.count({ where: { negocioId, fecha: { gte: filters.fromPrev, lte: filters.toPrev } } }) : Promise.resolve(0),
     ]);
 
     const tasaCancelacion = safeRate(totalCanceladas, totalCitasPeriodo);
@@ -39,7 +41,7 @@ export async function GET(req: NextRequest) {
         TO_CHAR(DATE_TRUNC('week', "fecha"), 'YYYY-MM-DD') AS semana,
         COUNT(*) AS total
       FROM "Cita"
-      WHERE "fecha" >= ${filters.from}
+      WHERE "negocioId" = ${negocioId} AND "fecha" >= ${filters.from}
         AND "fecha" <= ${filters.to}
         AND "estado" = 'CANCELADA'
         ${empFilter}
@@ -53,7 +55,7 @@ export async function GET(req: NextRequest) {
     const porDiaRaw: any[] = await prisma.$queryRaw`
       SELECT EXTRACT(DOW FROM "fecha")::INT AS dow, COUNT(*) AS total
       FROM "Cita"
-      WHERE "fecha" >= ${filters.from} AND "fecha" <= ${filters.to} AND "estado" = 'CANCELADA'
+      WHERE "negocioId" = ${negocioId} AND "fecha" >= ${filters.from} AND "fecha" <= ${filters.to} AND "estado" = 'CANCELADA'
       GROUP BY dow ORDER BY dow
     `;
     const porDia = DIAS_SEMANA.map((dia, i) => {
@@ -105,7 +107,7 @@ export async function GET(req: NextRequest) {
     const lateRaw: any[] = await prisma.$queryRaw`
       SELECT COUNT(*) AS total
       FROM "Cita"
-      WHERE "estado" = 'CANCELADA'
+      WHERE "negocioId" = ${negocioId} AND "estado" = 'CANCELADA'
         AND "cancelled_at" IS NOT NULL
         AND "fecha" >= ${filters.from}
         AND "fecha" <= ${filters.to}

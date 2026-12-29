@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
-import { requireReporteRole, parseReportFilters } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters } from '@/lib/reportes-utils';
 
 /**
  * GET /api/reportes
@@ -8,8 +8,9 @@ import { requireReporteRole, parseReportFilters } from '@/lib/reportes-utils';
  * Adds proper role protection. Now calls sub-routes for new analytics.
  */
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   try {
 
@@ -22,18 +23,18 @@ export async function GET(req: NextRequest) {
       const [byEstado, byEmpleado, byServicio] = await Promise.all([
         prisma.cita.groupBy({
           by: ['estado'],
-          where: { fecha: { gte: filters.from, lte: filters.to } },
+          where: { negocioId, fecha: { gte: filters.from, lte: filters.to } },
           _count: { id: true },
         }),
         prisma.cita.groupBy({
           by: ['empleado_id'],
-          where: { fecha: { gte: filters.from, lte: filters.to } },
+          where: { negocioId, fecha: { gte: filters.from, lte: filters.to } },
           _count: { id: true },
           orderBy: { _count: { id: 'desc' } },
         }),
         prisma.cita.groupBy({
           by: ['servicio_id'],
-          where: { fecha: { gte: filters.from, lte: filters.to } },
+          where: { negocioId, fecha: { gte: filters.from, lte: filters.to } },
           _count: { id: true },
           orderBy: { _count: { id: 'desc' } },
           take: 8,
@@ -59,7 +60,7 @@ export async function GET(req: NextRequest) {
     if (tipo === 'empleados') {
       const data = await prisma.cita.groupBy({
         by: ['empleado_id'],
-        where: { fecha: { gte: filters.from, lte: filters.to } },
+        where: { negocioId, fecha: { gte: filters.from, lte: filters.to } },
         _count: { id: true },
         orderBy: { _count: { id: 'desc' } },
       });

@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { requireReporteRole, parseReportFilters } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters } from '@/lib/reportes-utils';
 import { getBusinessTodayString, parseLocalDateToUTC } from '@/lib/timezone';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
@@ -38,6 +39,7 @@ export async function GET(req: NextRequest) {
         (${businessToday}::date - (MAX(ci."fecha") FILTER (WHERE ci."estado" = 'COMPLETADA')))::INT AS dias_desde_ultima
       FROM "Cliente" c
       INNER JOIN "Cita" ci ON ci."cliente_id" = c."id"
+      WHERE c."negocioId" = ${negocioId} AND ci."negocioId" = ${negocioId}
       GROUP BY c."id", c."nombre", c."telefono"
       HAVING
         -- Last completed appointment is before cutoff date

@@ -1,8 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import { getBusinessNowTime, getBusinessTodayString, parseLocalDateToUTC } from '@/lib/timezone';
+import { FOUNDER_NEGOCIO_ID } from '@/lib/tenant/constants';
 import { calculateAppointmentAvailability, validateExactAppointmentTime, findAppointmentConflicts, type AppointmentConflict } from './appointment-availability';
 
 export interface AppointmentCreationInput {
+  negocioId?: string;
   finalEmpleadoId: string; fecha: string; primerServicioId: string; duracionCalculada: number; hora: string;
   permitirHorarioExtendido: boolean; allowOverlap?: boolean; userRole: string; userId: string;
   serviciosParaCita: { id: string; duracion: number }[];
@@ -105,10 +107,11 @@ export async function inspectAppointmentCreationSlot(tx: Prisma.TransactionClien
   return { conflictos, hasConflict: conflictosBloqueantes.length > 0 };
 }
 
-/** Shared atomic writer: the caller owns the transaction; every path uses the same professional/day lock. */
+/** Shared atomic writer: the caller owns the transaction; every path uses the same tenant/professional/day lock. */
 export async function createAppointmentInTransaction(tx: Prisma.TransactionClient, input: AppointmentCreationInput) {
-  const { finalEmpleadoId, fecha, primerServicioId, duracionCalculada, hora, allowOverlap, userId, serviciosParaCita, idClienteFinal, finalClienteNombre, finalClienteTelefono, notas, overlapReason } = input;
-  const lockStr = `${finalEmpleadoId}_${fecha.split('T')[0]}`;
+  const { negocioId, finalEmpleadoId, fecha, primerServicioId, duracionCalculada, hora, allowOverlap, userId, serviciosParaCita, idClienteFinal, finalClienteNombre, finalClienteTelefono, notas, overlapReason } = input;
+  const tenantId = negocioId || FOUNDER_NEGOCIO_ID;
+  const lockStr = `${tenantId}_${finalEmpleadoId}_${fecha.split('T')[0]}`;
   let hash = BigInt(0);
   for (let i = 0; i < lockStr.length; i++) {
     hash = BigInt.asIntN(64, (hash * BigInt(31)) + BigInt(lockStr.charCodeAt(i)));
@@ -124,6 +127,7 @@ export async function createAppointmentInTransaction(tx: Prisma.TransactionClien
   const isOverlapRequested = allowOverlap === true;
   const c = await tx.cita.create({
     data: {
+      negocioId:        tenantId,
       cliente_id:       idClienteFinal,
       cliente_nombre:   finalClienteNombre.trim(),
       cliente_telefono: finalClienteTelefono?.trim() || null,

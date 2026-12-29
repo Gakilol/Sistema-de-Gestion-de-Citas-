@@ -5,10 +5,13 @@ import { z } from 'zod';
 import { isValidBusinessDateString, parseLocalDateToUTC } from '@/lib/timezone';
 import {
   getDefaultAppointmentScope,
-  getUserContext,
   getScopedAppointmentWhere,
+  getUserContext,
 } from '@/lib/auth-helpers';
+import { FOUNDER_NEGOCIO_ID } from '@/lib/tenant/constants';
 import { resolveClientDirectory } from '@/lib/clients/client-search';
+import { checkQuotaGate } from '@/lib/subscriptions/entitlements';
+import { buildAppointmentCreatedPayload, sendPushToEmployee } from '@/lib/push/web-push';
 
 const ServicioSeleccionadoSchema = z.object({
   id: z.string().uuid(),
@@ -30,7 +33,7 @@ const CreateCitaSchema = z.object({
   overrideSchedule:        z.boolean().nullish(),
   allowOverlap:            z.boolean().nullish(),
   overlapReason:           z.string().max(500).nullish(),
-}).transform(data => {
+}).transform((data) => {
   const cleaned: any = {};
   for (const [key, value] of Object.entries(data)) {
     cleaned[key] = value === null ? undefined : value;
@@ -40,11 +43,11 @@ const CreateCitaSchema = z.object({
 
 export async function GET(req: NextRequest) {
   try {
-
-    const { userId, userRole } = getUserContext(req);
+    const { userId, userRole, negocioId: rawNegocioId } = getUserContext(req);
     if (!userId || !userRole) {
       return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
     }
+    const negocioId = rawNegocioId || FOUNDER_NEGOCIO_ID;
 
     const estado   = req.nextUrl.searchParams.get('estado') || '';
     const busqueda = req.nextUrl.searchParams.get('q') || '';
@@ -58,7 +61,7 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(500, Math.max(1, Number(req.nextUrl.searchParams.get('limit') ?? '100') || 100));
 
     const cursor = req.nextUrl.searchParams.get('cursor');
-    const scopeWhere = getScopedAppointmentWhere(userId, userRole, scope, filterEmp);
+    const scopeWhere = getScopedAppointmentWhere(userId, userRole, scope, filterEmp, negocioId);
 
     const citas = await prisma.cita.findMany({
       where: {
@@ -83,8 +86,8 @@ export async function GET(req: NextRequest) {
         servicio: {
           select: {
             nombre: true,
-            categoriaRel: { select: { nombre: true, color: true } }
-          }
+            categoriaRel: { select: { nombre: true, color: true } },
+          },
         },
         citaServicios: {
           include: {
@@ -93,12 +96,12 @@ export async function GET(req: NextRequest) {
                 id: true,
                 nombre: true,
                 duracion: true,
-                categoriaRel: { select: { nombre: true, color: true } }
-              }
-            }
+                categoriaRel: { select: { nombre: true, color: true } },
+              },
+            },
           },
-          orderBy: { orden: 'asc' }
-        }
+          orderBy: { orden: 'asc' },
+        },
       },
       orderBy: [{ fecha: 'desc' }, { hora: 'asc' }, { id: 'asc' }],
       take: limit + 1,
@@ -117,20 +120,26 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.json();
-    const { userId, userRole } = getUserContext(req);
+    const { userId, userRole, negocioId: rawNegocioId } = getUserContext(req);
 
     if (!userId || !userRole) {
       return NextResponse.json({ error: 'Usuario no identificado' }, { status: 401 });
     }
+    const negocioId = rawNegocioId || FOUNDER_NEGOCIO_ID;
 
     const parseResult = CreateCitaSchema.safeParse(rawBody);
     if (!parseResult.success) {
       console.error('[CITAS_VALIDATION_ERROR]', parseResult.error.flatten().fieldErrors);
       return NextResponse.json(
         { error: 'Datos inválidos', detalles: parseResult.error.flatten().fieldErrors },
-        { status: 400 }
+        { status: 400 },
       );
     }
+
+    // Verificar cuota mensual del plan del local (cubre al dueño y colaboradores)
+    const quota = await checkQuotaGate(negocioId, 'appointments');
+    if (!quota.allowed) return quota.response;
+
     const body = parseResult.data;
     const {
       cliente_id,
@@ -158,10 +167,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Debe especificar el empleado para la cita' }, { status: 400 });
     }
     const targetEmpleado = await prisma.empleado.findUnique({
-      where: { id: finalEmpleadoId }
+      where: { id: finalEmpleadoId },
     });
 
-    if (!targetEmpleado || !targetEmpleado.activo) {
+    if (!targetEmpleado || !targetEmpleado.activo || (targetEmpleado.negocioId && targetEmpleado.negocioId !== negocioId)) {
       return NextResponse.json({ error: 'El estilista seleccionado no existe o no está activo.' }, { status: 400 });
     }
 
@@ -169,17 +178,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No se permiten citas para personal no agendable o de soporte técnico.' }, { status: 400 });
     }
 
-    // Resolver servicios
+    // Resolver servicios dentro del mismo local
     let serviciosParaCita: { id: string; duracion: number }[] = [];
     try {
       if (Array.isArray(servicios_seleccionados) && servicios_seleccionados.length > 0) {
         const ids = servicios_seleccionados.map((s: any) => s.id);
-        const serviciosDb = await prisma.servicio.findMany({ where: { id: { in: ids } } });
-        
+        const serviciosDb = await prisma.servicio.findMany({ where: { id: { in: ids }, negocioId } });
+
         serviciosParaCita = servicios_seleccionados.map((sel: any) => {
           const sDb = serviciosDb.find((s: any) => s.id === sel.id);
           if (!sDb) {
-            throw new Error(`El servicio seleccionado no existe o no está disponible`);
+            throw new Error('El servicio seleccionado no existe o no está disponible');
           }
           return {
             id: sel.id,
@@ -195,8 +204,8 @@ export async function POST(req: NextRequest) {
         if (idsDefinidos.length === 0) {
           return NextResponse.json({ error: 'No se especificaron servicios para la cita' }, { status: 400 });
         }
-        const serviciosDb = await prisma.servicio.findMany({ where: { id: { in: idsDefinidos } } });
-        
+        const serviciosDb = await prisma.servicio.findMany({ where: { id: { in: idsDefinidos }, negocioId } });
+
         serviciosParaCita = idsDefinidos.map((id: string) => {
           const sDb = serviciosDb.find((s: any) => s.id === id);
           if (!sDb) {
@@ -214,20 +223,18 @@ export async function POST(req: NextRequest) {
 
     const duracionCalculada = serviciosParaCita.reduce((sum, s) => sum + s.duracion, 0);
     const primerServicioId  = serviciosParaCita[0].id;
-    // Excepción de horario: Todos los roles autenticados (ADMIN, TECH_SUPPORT, EMPLEADO)
     const permitirHorarioExtendido = Boolean(overrideSchedule || forzar || userRole === 'ADMIN' || userRole === 'EMPLEADO' || userRole === 'TECH_SUPPORT');
 
-
-    // ─── GESTIÓN DE CLIENTE ─────────────────────────────────────────────────
+    // ─── GESTIÓN DE CLIENTE (aislado al local) ──────────────────────────────
     let idClienteFinal: string | null = cliente_id || null;
     let finalClienteNombre = cliente_nombre.trim();
     let finalClienteTelefono: string | null = cliente_telefono?.trim() || null;
 
     if (idClienteFinal) {
       const dbCliente = await prisma.cliente.findUnique({
-        where: { id: idClienteFinal }
+        where: { id: idClienteFinal },
       });
-      if (dbCliente) {
+      if (dbCliente && (!dbCliente.negocioId || dbCliente.negocioId === negocioId)) {
         finalClienteNombre = dbCliente.nombre.trim();
         finalClienteTelefono = dbCliente.telefono?.trim() || null;
       } else {
@@ -235,27 +242,47 @@ export async function POST(req: NextRequest) {
       }
     } else {
       const clientQuery = finalClienteTelefono || finalClienteNombre;
-      const resolution = await resolveClientDirectory(clientQuery, { limit: 8 });
+      const resolution = await resolveClientDirectory(clientQuery, { limit: 8, negocioId });
       if (resolution.kind === 'not_found') {
-        return NextResponse.json({
-          error: 'No encontré ese cliente en el directorio. Regístralo primero y luego selecciónalo para crear la cita.',
-        }, { status: 400 });
+        return NextResponse.json(
+          { error: 'No encontré ese cliente en el directorio. Regístralo primero y luego selecciónalo para crear la cita.' },
+          { status: 400 },
+        );
       }
       if (resolution.kind === 'ambiguous') {
-        return NextResponse.json({
-          error: `Encontré varios clientes similares: ${resolution.clients.map((client) => client.nombre).join(', ')}. Selecciona el registro correcto.`,
-          matches: resolution.clients,
-        }, { status: 409 });
+        return NextResponse.json(
+          {
+            error: `Encontré varios clientes similares: ${resolution.clients.map((client) => client.nombre).join(', ')}. Selecciona el registro correcto.`,
+            matches: resolution.clients,
+          },
+          { status: 409 },
+        );
       }
       idClienteFinal = resolution.client.id;
       finalClienteNombre = resolution.client.nombre.trim();
       finalClienteTelefono = resolution.client.telefono?.trim() || null;
     }
 
-    // ─── TRANSACCIÓN ATÓMICA: Validación + Lock + Guardar cita ─────────────
-    const result = await prisma.$transaction((tx: any) => createAppointmentInTransaction(tx, {
-      finalEmpleadoId, fecha, primerServicioId, duracionCalculada, hora, permitirHorarioExtendido, allowOverlap, userRole, userId, serviciosParaCita, idClienteFinal, finalClienteNombre, finalClienteTelefono, notas, overlapReason
-    }));
+    const result = await prisma.$transaction((tx: any) =>
+      createAppointmentInTransaction(tx, {
+        negocioId,
+        finalEmpleadoId,
+        fecha,
+        primerServicioId,
+        duracionCalculada,
+        hora,
+        permitirHorarioExtendido,
+        allowOverlap,
+        userRole,
+        userId,
+        serviciosParaCita,
+        idClienteFinal,
+        finalClienteNombre,
+        finalClienteTelefono,
+        notas,
+        overlapReason,
+      }),
+    );
 
     if ('error' in result) {
       return NextResponse.json({ error: result.error }, { status: result.status });
@@ -268,11 +295,12 @@ export async function POST(req: NextRequest) {
 
     const { logAudit, getClientIp } = await import('@/lib/audit/audit-logger');
     await logAudit({
+      negocioId,
       action: 'APPOINTMENT_CREATED',
       module: 'CITAS',
       status: 'SUCCESS',
-      userId: userId || undefined,
-      userRole: userRole || undefined,
+      userId,
+      userRole,
       userEmail: req.headers.get('x-user-email'),
       entityType: 'Cita',
       entityId: cita.id,
@@ -285,16 +313,17 @@ export async function POST(req: NextRequest) {
         allowOverlap: cita.allowOverlap,
         overrideSchedule: Boolean(overrideSchedule || forzar),
         requestedDate: fecha,
-      }
+      },
     });
 
     if (cita.allowOverlap) {
       await logAudit({
+        negocioId,
         action: 'APPOINTMENT_OVERLAP_CONFIRMED',
         module: 'CITAS',
         status: 'SUCCESS',
-        userId: userId || undefined,
-        userRole: userRole || undefined,
+        userId,
+        userRole,
         userEmail: req.headers.get('x-user-email'),
         entityType: 'Cita',
         entityId: cita.id,
@@ -307,8 +336,8 @@ export async function POST(req: NextRequest) {
           conflicts: conflictos,
           overlapReason: cita.overlapReason,
           confirmedById: cita.overlapConfirmedById,
-          confirmedAt: cita.overlapConfirmedAt
-        }
+          confirmedAt: cita.overlapConfirmedAt,
+        },
       });
     }
 
@@ -323,6 +352,21 @@ export async function POST(req: NextRequest) {
         },
       },
     });
+
+    // Notificar por Push al profesional asignado si fue agendado por otra persona
+    if (finalEmpleadoId !== userId) {
+      void sendPushToEmployee({
+        negocioId,
+        empleadoId: finalEmpleadoId,
+        payload: buildAppointmentCreatedPayload({
+          citaId: cita.id,
+          clienteNombre: finalClienteNombre,
+          servicioNombre: citaCreada?.servicio?.nombre ?? null,
+          fecha: fecha.split('T')[0],
+          hora,
+        }),
+      }).catch(() => {});
+    }
 
     return NextResponse.json({ cita: citaCreada ?? cita, mensaje: 'Cita creada exitosamente con sus servicios' }, { status: 201 });
   } catch (error: any) {

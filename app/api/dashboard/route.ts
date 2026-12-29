@@ -1,20 +1,18 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { DashboardService } from '@/lib/services/dashboard-service';
-import { getUserContext } from '@/lib/auth-helpers';
+import { requireTenantContext } from '@/lib/auth-helpers';
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId, userRole } = getUserContext(req);
-    if (!userId || !userRole) {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
       return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
     }
 
     const periodo = (req.nextUrl.searchParams.get('periodo') as any) || 'mes';
-    
-    // Si es EMPLEADO, forzar el filtrado por su propio ID de empleado
-    const empleadoId = userRole === 'EMPLEADO' ? userId : undefined;
-    
-    const data = await DashboardService.getDashboardStats(periodo, empleadoId);
+    const empleadoId = ctx.userRole === 'EMPLEADO' ? ctx.userId : undefined;
+
+    const data = await DashboardService.getDashboardStats(periodo, empleadoId, ctx.negocioId);
     return NextResponse.json(data, {
       status: 200,
       headers: {

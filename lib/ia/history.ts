@@ -75,6 +75,7 @@ export async function recordAssistantTurn(
   }
   return prisma.iaConversacion.create({
     data: {
+      ...(user.negocioId ? { negocioId: user.negocioId } : {}),
       userId: user.id,
       titulo: hideInput ? 'Conversación con NovaCita' : entrada.slice(0, 80),
       borradorId: nextDraftId,

@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { logLegacyAudit } from '@/lib/audit/legacy-audit';
-import { getUserContext } from '@/lib/auth-helpers';
+import { requireTenantContext } from '@/lib/auth-helpers';
 import { buildClientResponse } from '@/lib/client-privacy';
 import { validateAndNormalizePhone } from '@/lib/phone';
 import { createClientSchema } from '@/lib/validation/client-schemas';
@@ -12,16 +12,14 @@ function normalizarNombre(nombre: string): string {
   return nombre.trim().replace(/\s+/g, ' ');
 }
 
-// ─── GET /api/clientes
-// Obtiene los clientes de la tabla Cliente e incluye sus métricas basadas en citas.
-// Soporta búsqueda por nombre, teléfono y correo electrónico.
-// Directorio compartido para todo el personal autenticado.
 export async function GET(req: NextRequest) {
   try {
-    const { userId, userRole } = getUserContext(req);
-    if (!userId || !userRole) {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
       return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
     }
+    const { userId, userRole, negocioId } = ctx;
+
     const busqueda = normalizarNombre(req.nextUrl.searchParams.get('q') ?? '');
     const creadoPor = req.nextUrl.searchParams.get('creadoPor')?.trim() ?? '';
     const orden = req.nextUrl.searchParams.get('orden') === 'nombre' ? 'nombre' : 'recientes';
@@ -29,11 +27,12 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(50, Math.max(1, Number(req.nextUrl.searchParams.get('limit') ?? '24') || 24));
 
     const directoryMatches = busqueda
-      ? await searchClientDirectory(busqueda, { limit: 500 })
+      ? await searchClientDirectory(busqueda, { limit: 500, negocioId })
       : [];
     const searchWhere = busqueda ? { id: { in: directoryMatches.map((client) => client.id) } } : {};
 
     const where = {
+      negocioId,
       ...searchWhere,
       ...(creadoPor ? { createdByUserId: creadoPor } : {}),
     };
@@ -53,7 +52,10 @@ export async function GET(req: NextRequest) {
             take: 8,
           },
           citas: {
-            ...(userRole === 'EMPLEADO' ? { where: { empleado_id: userId } } : {}),
+            where: {
+              negocioId,
+              ...(userRole === 'EMPLEADO' ? { empleado_id: userId } : {}),
+            },
             select: {
               id: true,
               fecha: true,
@@ -68,7 +70,7 @@ export async function GET(req: NextRequest) {
         },
       }),
       prisma.empleado.findMany({
-        where: { clientesCreados: { some: {} } },
+        where: { negocioId, clientesCreados: { some: { negocioId } } },
         select: { id: true, nombre: true, _count: { select: { clientesCreados: true } } },
         orderBy: { nombre: 'asc' },
       }),
@@ -121,36 +123,37 @@ export async function GET(req: NextRequest) {
       return buildClientResponse(rawCliente, userRole);
     });
 
-    return NextResponse.json({
-      clientes,
-      total,
-      page,
-      limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
-      filtros: { creadores },
-    }, { status: 200 });
+    return NextResponse.json(
+      {
+        clientes,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        filtros: { creadores },
+      },
+      { status: 200 },
+    );
   } catch (err: any) {
     console.error('[CLIENTS_GET_ERROR] Error al obtener clientes:', err);
     return NextResponse.json({ error: 'Error al consultar la lista de clientes' }, { status: 500 });
   }
 }
 
-// ─── POST /api/clientes
-// Registra un cliente de forma independiente en la tabla Cliente.
 export async function POST(req: NextRequest) {
   try {
-    const { userId, userRole } = getUserContext(req);
-
-    if (!userRole) {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
       return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
     }
+    const { userId, userRole, negocioId } = ctx;
 
     const rawBody = await req.json();
     const parseResult = createClientSchema.safeParse(rawBody);
     if (!parseResult.success) {
       return NextResponse.json(
         { error: 'Datos inválidos', detalles: parseResult.error.flatten().fieldErrors },
-        { status: 400 }
+        { status: 400 },
       );
     }
     const { nombre, telefono, cedula, correo, notas, confirmarDuplicadoNombre } = parseResult.data;
@@ -160,14 +163,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'El nombre es obligatorio (mínimo 2 caracteres)' }, { status: 400 });
     }
 
-    // Normalizar y validar teléfono
     let telefonoNormalizado: string | null = null;
     if (telefono !== undefined && telefono !== null && String(telefono).trim() !== '') {
       const phoneValidation = validateAndNormalizePhone(telefono, '506');
       if (!phoneValidation.isValid) {
         return NextResponse.json(
           { error: phoneValidation.error || 'Número de teléfono inválido' },
-          { status: 400 }
+          { status: 400 },
         );
       }
       telefonoNormalizado = phoneValidation.normalized;
@@ -178,20 +180,22 @@ export async function POST(req: NextRequest) {
     const notasNormalizadas = notas && String(notas).trim() !== '' ? String(notas).trim() : null;
 
     if (!telefonoNormalizado && !confirmarDuplicadoNombre) {
-      const posiblesDuplicados = (await searchClientDirectory(nombreNormalizado, { limit: 5 }))
+      const posiblesDuplicados = (await searchClientDirectory(nombreNormalizado, { limit: 5, negocioId }))
         .filter((client) => normalizeClientText(client.nombre) === normalizeClientText(nombreNormalizado));
       if (posiblesDuplicados.length > 0) {
-        return NextResponse.json({
-          error: 'Ya existe un cliente con el mismo nombre. Confirma si deseas registrarlo de todos modos.',
-          requiresConfirmation: true,
-          posiblesDuplicados,
-        }, { status: 409 });
+        return NextResponse.json(
+          {
+            error: 'Ya existe un cliente con el mismo nombre. Confirma si deseas registrarlo de todos modos.',
+            requiresConfirmation: true,
+            posiblesDuplicados,
+          },
+          { status: 409 },
+        );
       }
     }
 
-    // Validar teléfono duplicado (solo si se provee uno)
     if (telefonoNormalizado) {
-      const clienteDuplicado = (await searchClientDirectory(telefonoNormalizado, { limit: 50 }))
+      const clienteDuplicado = (await searchClientDirectory(telefonoNormalizado, { limit: 50, negocioId }))
         .find((client) => isExactClientDirectoryMatch(client, telefonoNormalizado));
       if (clienteDuplicado) {
         const errorMsg = userRole === 'EMPLEADO'
@@ -201,9 +205,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Validar correo duplicado (solo si se provee uno)
     if (correoNormalizado) {
-      const clienteDuplicado = (await searchClientDirectory(correoNormalizado, { limit: 50 }))
+      const clienteDuplicado = (await searchClientDirectory(correoNormalizado, { limit: 50, negocioId }))
         .find((client) => isExactClientDirectoryMatch(client, correoNormalizado));
       if (clienteDuplicado) {
         const errorMsg = userRole === 'EMPLEADO'
@@ -215,6 +218,7 @@ export async function POST(req: NextRequest) {
 
     const nuevoCliente = await prisma.cliente.create({
       data: {
+        negocioId,
         nombre: nombreNormalizado,
         telefono: telefonoNormalizado,
         cedula: cedulaNormalizada,
@@ -237,7 +241,7 @@ export async function POST(req: NextRequest) {
     if (err?.code === 'P2002') {
       return NextResponse.json(
         { error: 'Ya existe un cliente registrado con ese número de teléfono o correo electrónico.' },
-        { status: 409 }
+        { status: 409 },
       );
     }
     console.error('[CLIENT_CREATE_ERROR] Error al crear cliente:', err);

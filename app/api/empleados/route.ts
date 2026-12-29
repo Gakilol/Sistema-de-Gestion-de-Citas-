@@ -2,7 +2,8 @@ import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { getUserContext } from '@/lib/auth-helpers';
+import { requireTenantContext } from '@/lib/auth-helpers';
+import { checkQuotaGate } from '@/lib/subscriptions/entitlements';
 
 const CreateEmpleadoSchema = z.object({
   nombre: z.string().min(2, 'El nombre debe tener al menos 2 caracteres').max(100),
@@ -14,19 +15,20 @@ const CreateEmpleadoSchema = z.object({
   horario: z.record(z.any()).optional(),
   rol: z.enum(['ADMIN', 'EMPLEADO', 'TECH_SUPPORT']).optional(),
   esAgendable: z.boolean().optional(),
+  ordenAgenda: z.number().int().min(0).max(1000).optional(),
 });
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId, userRole } = getUserContext(req);
-    if (!userId || !userRole) {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
       return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
     }
 
     const busqueda = req.nextUrl.searchParams.get('q') || '';
     const schedulable = req.nextUrl.searchParams.get('schedulable') === 'true';
 
-    const whereClause: any = {};
+    const whereClause: any = { negocioId: ctx.negocioId };
     if (busqueda) {
       whereClause.OR = [
         { nombre: { contains: busqueda, mode: 'insensitive' } },
@@ -40,32 +42,26 @@ export async function GET(req: NextRequest) {
       whereClause.rol = { not: 'TECH_SUPPORT' };
     }
 
-    let empleados = await prisma.empleado.findMany({
+    const empleados = await prisma.empleado.findMany({
       where: whereClause,
-      select: { id: true, nombre: true, correo: true, telefono: true, especialidad: true, tituloCliente: true, horario: true, rol: true, activo: true, createdAt: true },
-      orderBy: { createdAt: 'asc' }, // default asc for chronological order of new users
+      select: {
+        id: true,
+        nombre: true,
+        correo: true,
+        telefono: true,
+        especialidad: true,
+        tituloCliente: true,
+        horario: true,
+        rol: true,
+        activo: true,
+        esAgendable: true,
+        ordenAgenda: true,
+        createdAt: true,
+      },
+      orderBy: schedulable
+        ? [{ ordenAgenda: 'asc' }, { createdAt: 'asc' }]
+        : [{ createdAt: 'desc' }],
     });
-
-    if (schedulable) {
-      const getPriority = (nombre: string) => {
-        const name = nombre.toLowerCase().trim();
-        if (name.startsWith('alvaro')) return 1;
-        if (name.startsWith('vanessa') || name.startsWith('vannesa')) return 2;
-        if (name.startsWith('daniel')) return 3;
-        if (name.startsWith('charlie')) return 4;
-        return 5;
-      };
-
-      empleados = empleados.sort((a: any, b: any) => {
-        const prioA = getPriority(a.nombre);
-        const prioB = getPriority(b.nombre);
-        if (prioA !== prioB) return prioA - prioB;
-        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-      });
-    } else {
-      // default sorting for general list
-      empleados = empleados.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }
 
     return NextResponse.json({ empleados }, { status: 200 });
   } catch (error: any) {
@@ -76,8 +72,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { userRole } = getUserContext(req);
-    if (userRole !== 'ADMIN' && userRole !== 'TECH_SUPPORT') {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
+      return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
+    }
+    if (ctx.userRole !== 'ADMIN' && ctx.userRole !== 'TECH_SUPPORT') {
       return NextResponse.json({ error: 'Solo los administradores y soporte técnico pueden agregar empleados' }, { status: 403 });
     }
 
@@ -86,14 +85,22 @@ export async function POST(req: NextRequest) {
     if (!parseResult.success) {
       return NextResponse.json(
         { error: 'Datos inválidos', detalles: parseResult.error.flatten().fieldErrors },
-        { status: 400 }
+        { status: 400 },
       );
     }
-    const { nombre, correo, telefono, password, especialidad, tituloCliente, horario, rol } = parseResult.data;
 
-    // TECH_SUPPORT y ADMIN pueden crear usuarios con cualquier rol
+    const { nombre, correo, telefono, password, especialidad, tituloCliente, horario, rol, esAgendable, ordenAgenda } = parseResult.data;
 
-    const existe = await prisma.empleado.findUnique({ where: { correo } });
+    // Solo TECH_SUPPORT puede crear otros TECH_SUPPORT
+    const safeRol = rol === 'TECH_SUPPORT' && ctx.userRole !== 'TECH_SUPPORT' ? 'ADMIN' : (rol || 'EMPLEADO');
+
+    if (safeRol !== 'TECH_SUPPORT') {
+      const quota = await checkQuotaGate(ctx.negocioId, 'staff');
+      if (!quota.allowed) return quota.response;
+    }
+
+    const correoNormalized = correo.trim().toLowerCase();
+    const existe = await prisma.empleado.findUnique({ where: { correo: correoNormalized } });
     if (existe) {
       return NextResponse.json({ error: 'El correo ya está en uso' }, { status: 400 });
     }
@@ -101,44 +108,48 @@ export async function POST(req: NextRequest) {
     const passwordHash = await bcrypt.hash(password, 10);
 
     const defaultHorario = {
-      lunes: [{ inicio: '08:00', fin: '17:00' }],
-      martes: [{ inicio: '08:00', fin: '17:00' }],
-      miercoles: [{ inicio: '08:00', fin: '17:00' }],
-      jueves: [{ inicio: '08:00', fin: '17:00' }],
-      viernes: [{ inicio: '08:00', fin: '17:00' }],
-      sabado: [],
+      lunes: [{ inicio: '09:00', fin: '19:00' }],
+      martes: [{ inicio: '09:00', fin: '19:00' }],
+      miercoles: [{ inicio: '09:00', fin: '19:00' }],
+      jueves: [{ inicio: '09:00', fin: '19:00' }],
+      viernes: [{ inicio: '09:00', fin: '19:00' }],
+      sabado: [{ inicio: '09:00', fin: '17:00' }],
       domingo: [],
     };
 
     const empleado = await prisma.empleado.create({
       data: {
-        nombre,
-        correo,
+        negocioId: ctx.negocioId,
+        nombre: nombre.trim(),
+        correo: correoNormalized,
         telefono,
         passwordHash,
         especialidad,
         tituloCliente,
         horario: horario || defaultHorario,
-        rol: rol || 'EMPLEADO',
+        rol: safeRol,
+        esAgendable: esAgendable ?? safeRol !== 'TECH_SUPPORT',
+        ordenAgenda: ordenAgenda ?? 100,
       },
-      select: { id: true, nombre: true, correo: true, rol: true, tituloCliente: true }
+      select: { id: true, nombre: true, correo: true, rol: true, tituloCliente: true, esAgendable: true },
     });
 
     const { logAudit, getClientIp } = await import('@/lib/audit/audit-logger');
     await logAudit({
+      negocioId: ctx.negocioId,
       action: 'USER_CREATED',
       module: 'USUARIOS',
       status: 'SUCCESS',
-      userId: req.headers.get('x-user-id'),
-      userRole: userRole,
-      userEmail: req.headers.get('x-user-email'),
+      userId: ctx.userId,
+      userRole: ctx.userRole,
+      userEmail: ctx.userEmail,
       entityType: 'Empleado',
       entityId: empleado.id,
       entityName: empleado.nombre,
       description: `Empleado ${empleado.nombre} creado con rol ${empleado.rol}.`,
       afterData: empleado,
       ipAddress: getClientIp(req.headers),
-      userAgent: req.headers.get('user-agent') || undefined
+      userAgent: req.headers.get('user-agent') || undefined,
     });
 
     return NextResponse.json({ empleado, mensaje: 'Empleado creado exitosamente' }, { status: 201 });

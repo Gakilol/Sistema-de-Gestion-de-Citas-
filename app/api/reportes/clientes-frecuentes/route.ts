@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { requireReporteRole, parseReportFilters, safeRate } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters, safeRate } from '@/lib/reportes-utils';
 import { getBusinessDayStartUTC } from '@/lib/timezone';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
@@ -16,6 +17,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const where = {
+      negocioId,
       fecha:  { gte: filters.from, lte: filters.to },
       estado: 'COMPLETADA' as const,
       cliente_id: { not: null as any },
@@ -48,7 +50,7 @@ export async function GET(req: NextRequest) {
     const clientesNuevosRaw: any[] = await prisma.$queryRaw`
       SELECT COUNT(DISTINCT c."id") AS total
       FROM "Cliente" c
-      WHERE c."createdAt" >= ${clientCreatedFrom}
+      WHERE c."negocioId" = ${negocioId} AND c."createdAt" >= ${clientCreatedFrom}
         AND c."createdAt" < ${clientCreatedUntil}
         AND EXISTS (
           SELECT 1 FROM "Cita" ci
@@ -70,7 +72,7 @@ export async function GET(req: NextRequest) {
           "fecha",
           LAG("fecha") OVER (PARTITION BY "cliente_id" ORDER BY "fecha") AS prev_fecha
         FROM "Cita"
-        WHERE "estado" = 'COMPLETADA'
+      WHERE "negocioId" = ${negocioId} AND "estado" = 'COMPLETADA'
           AND "cliente_id" IS NOT NULL
       ),
       intervalos AS (
@@ -96,7 +98,7 @@ export async function GET(req: NextRequest) {
           "fecha",
           LAG("fecha") OVER (PARTITION BY "cliente_id" ORDER BY "fecha") AS prev_fecha
         FROM "Cita"
-        WHERE "estado" = 'COMPLETADA'
+      WHERE "negocioId" = ${negocioId} AND "estado" = 'COMPLETADA'
           AND "cliente_id" IS NOT NULL
       ),
       intervalos AS (
@@ -127,7 +129,7 @@ export async function GET(req: NextRequest) {
           "fecha",
           LEAD("fecha") OVER (PARTITION BY "cliente_id" ORDER BY "fecha") AS next_fecha
         FROM "Cita"
-        WHERE "estado" = 'COMPLETADA'
+      WHERE "negocioId" = ${negocioId} AND "estado" = 'COMPLETADA'
           AND "cliente_id" IS NOT NULL
           AND "fecha" >= ${filters.from}
           AND "fecha" <= ${filters.to}

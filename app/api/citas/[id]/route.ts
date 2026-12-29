@@ -7,7 +7,7 @@ import { hasAppointmentScheduleChange } from '@/lib/appointments/appointment-sch
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const { userId, userRole } = getUserContext(req);
+    const { userId, userRole, negocioId } = getUserContext(req);
 
     if (!userId || !userRole) {
       return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
@@ -39,7 +39,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       }
     });
 
-    if (!cita) {
+    if (!cita || (negocioId && cita.negocioId !== negocioId)) {
       return NextResponse.json({ error: 'Cita no encontrada' }, { status: 404 });
     }
 
@@ -58,7 +58,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   try {
     const { id }   = await params;
     const body     = await req.json();
-    const { userId, userRole, userEmail } = getUserContext(req);
+    const { userId, userRole, userEmail, negocioId } = getUserContext(req);
 
     if (!userId || !userRole) {
       return NextResponse.json({ error: 'Usuario no identificado' }, { status: 401 });
@@ -69,7 +69,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       include: { citaServicios: true }
     });
 
-    if (!citaOriginal) {
+    if (!citaOriginal || (negocioId && citaOriginal.negocioId !== negocioId)) {
       return NextResponse.json({ error: 'Cita no encontrada' }, { status: 404 });
     }
 
@@ -601,7 +601,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id }   = await params;
-    const { userId, userRole, userEmail } = getUserContext(req);
+    const { userId, userRole, userEmail, negocioId } = getUserContext(req);
 
     if (!userId || !userRole) {
       return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
@@ -611,7 +611,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       where: { id }
     });
 
-    if (!cita) {
+    if (!cita || (negocioId && cita.negocioId !== negocioId)) {
       return NextResponse.json({ error: 'Cita no encontrada' }, { status: 404 });
     }
 

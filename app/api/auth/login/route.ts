@@ -7,33 +7,30 @@ import { prisma } from '@/lib/db';
 import { cleanupRememberedDevicesForUser, generateRememberToken, hashRememberToken, parseUserAgent } from '@/lib/remember-device';
 import { ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_TTL_SECONDS } from '@/lib/jwt';
 
-// ─── Schema de validación Zod ────────────────────────────────────────────────
 const LoginInputSchema = z.object({
   email: z.string().email('Correo electrónico no válido').max(254),
   password: z.string().min(1, 'La contraseña es obligatoria').max(128),
   rememberDevice: z.boolean().optional(),
+  clientType: z.enum(['web', 'mobile']).optional(),
 });
 
 export async function POST(req: NextRequest) {
   let body: any = {};
   const ipAddress = getClientIp(req.headers);
   const userAgent = req.headers.get('user-agent') || 'desconocido';
+  const platformHeader = req.headers.get('x-client-platform') || '';
 
   try {
-    // 1. Parsear body con manejo de errores
     try {
       body = await req.json();
     } catch {
       return NextResponse.json({ error: 'Cuerpo de la solicitud inválido' }, { status: 400 });
     }
 
-    // 2. Extraer correo para el rate limit (antes de validar Zod, para bloquearlo aunque el email sea inválido)
     const attemptedEmail = (body.correo || body.email || '').toString().trim().toLowerCase().slice(0, 254);
 
-    // 3. Verificar rate limit ANTES de procesar el login
     const rateLimitCheck = await checkLoginRateLimit(ipAddress, attemptedEmail, userAgent);
     if (rateLimitCheck.blocked) {
-      // Registrar el intento bloqueado en auditoría
       await logAudit({
         action: 'LOGIN_BLOCKED_RATE_LIMIT',
         module: 'AUTH',
@@ -52,39 +49,72 @@ export async function POST(req: NextRequest) {
         {
           status: 429,
           headers: { 'Retry-After': '900' },
-        }
+        },
       );
     }
 
-    // 4. Validar inputs con Zod
+    const isMobileClient =
+      body.clientType === 'mobile' || platformHeader.toLowerCase().startsWith('capacitor-');
+
     const parseResult = LoginInputSchema.safeParse({
       email: body.correo || body.email,
       password: body.password,
-      rememberDevice: !!(body.rememberDevice || body.recordarDispositivo),
+      rememberDevice: !!(body.rememberDevice || body.recordarDispositivo || isMobileClient),
+      clientType: isMobileClient ? 'mobile' : 'web',
     });
 
     if (!parseResult.success) {
-      return NextResponse.json(
-        { error: 'Credenciales inválidas' }, // Mensaje genérico por seguridad
-        { status: 401 }
-      );
+      return NextResponse.json({ error: 'Credenciales inválidas' }, { status: 401 });
     }
 
-    // 5. Intentar autenticación
     const result = await AuthService.login({
       email: parseResult.data.email,
       password: parseResult.data.password,
     });
 
-    const response = NextResponse.json(
-      { mensaje: 'Login exitoso', usuario: result.usuario },
-      { status: 200 }
-    );
-
     await cleanupRememberedDevicesForUser(result.usuario.id);
 
-    // Configurar cookies httpOnly seguras
-    // Sesión normal dura 24 horas por requisito del usuario
+    let rememberTokenForMobile: string | undefined;
+
+    if (parseResult.data.rememberDevice) {
+      const token = generateRememberToken();
+      const tokenHash = hashRememberToken(token);
+      const expiresAt = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
+      const deviceName = isMobileClient
+        ? `NovaCita App (${platformHeader || 'Móvil'})`
+        : parseUserAgent(userAgent);
+
+      await prisma.dispositivoRecordado.create({
+        data: {
+          userId: result.usuario.id,
+          tokenHash,
+          userAgent,
+          ipAddress,
+          deviceName,
+          expiresAt,
+          lastUsedAt: new Date(),
+        },
+      });
+
+      rememberTokenForMobile = token;
+    }
+
+    const responsePayload: Record<string, unknown> = {
+      mensaje: 'Login exitoso',
+      usuario: result.usuario,
+      negocio: result.negocio,
+    };
+
+    if (isMobileClient) {
+      responsePayload.accessToken = result.accessToken;
+      responsePayload.refreshToken = result.refreshToken;
+      if (rememberTokenForMobile) {
+        responsePayload.rememberToken = rememberTokenForMobile;
+      }
+    }
+
+    const response = NextResponse.json(responsePayload, { status: 200 });
+
     response.cookies.set('access_token', result.accessToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
@@ -101,39 +131,20 @@ export async function POST(req: NextRequest) {
       path: '/api/auth/refresh',
     });
 
-    // Manejar el token persistente de 60 días si el usuario lo seleccionó
-    if (parseResult.data.rememberDevice) {
-      const token = generateRememberToken();
-      const tokenHash = hashRememberToken(token);
-      const expiresAt = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000); // 60 días
-      const deviceName = parseUserAgent(userAgent);
-
-      await prisma.dispositivoRecordado.create({
-        data: {
-          userId: result.usuario.id,
-          tokenHash,
-          userAgent,
-          ipAddress,
-          deviceName,
-          expiresAt,
-          lastUsedAt: new Date(),
-        },
-      });
-
-      response.cookies.set('remember_token', token, {
+    if (rememberTokenForMobile) {
+      response.cookies.set('remember_token', rememberTokenForMobile, {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
-        maxAge: 60 * 24 * 60 * 60, // 60 días
+        maxAge: 60 * 24 * 60 * 60,
         path: '/',
       });
     } else {
-      // Si no lo seleccionó, por seguridad nos aseguramos de borrar cualquier cookie previa
       response.cookies.set('remember_token', '', { path: '/', maxAge: 0 });
     }
 
-    // Log LOGIN_SUCCESS
     await logAudit({
+      negocioId: result.negocioId,
       action: 'LOGIN_SUCCESS',
       module: 'AUTH',
       status: 'SUCCESS',
@@ -144,30 +155,25 @@ export async function POST(req: NextRequest) {
       description: `Inicio de sesión exitoso para ${result.usuario.email}`,
       ipAddress,
       userAgent,
-      metadata: { email: result.usuario.email },
+      metadata: { email: result.usuario.email, clientType: isMobileClient ? 'mobile' : 'web' },
     });
 
     return response;
   } catch (error: any) {
     console.error('[LOGIN_ERROR]', error);
-    // Log LOGIN_FAILED (la contraseña fue incorrecta o el usuario no existe)
     const attemptedEmail = body.correo || body.email || 'desconocido';
     await logAudit({
       action: 'LOGIN_FAILED',
       module: 'AUTH',
       status: 'FAILED',
       description: `Intento de inicio de sesión fallido para ${attemptedEmail}`,
-      errorMessage: error.message || 'Credenciales inválidas', // Registrar el error real en BD internamente
+      errorMessage: error.message || 'Credenciales inválidas',
       ipAddress,
       userAgent,
       userEmail: typeof attemptedEmail === 'string' ? attemptedEmail : undefined,
       metadata: { email: attemptedEmail, internalError: error.message || String(error) },
     });
 
-    // Mensaje genérico: no revelar si el correo existe o no
-    return NextResponse.json(
-      { error: 'Credenciales inválidas' },
-      { status: 401 }
-    );
+    return NextResponse.json({ error: 'Credenciales inválidas' }, { status: 401 });
   }
 }

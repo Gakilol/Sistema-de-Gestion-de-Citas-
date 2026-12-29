@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { getUserContext } from '@/lib/auth-helpers';
+import { requireTenantContext } from '@/lib/auth-helpers';
+import { checkFeatureGate } from '@/lib/subscriptions/entitlements';
 import { canContactInactiveClient } from '@/lib/inactive-clients';
 import { getBusinessTodayString } from '@/lib/timezone';
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId, userRole } = getUserContext(req);
-    if (!userId || !userRole) {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
       return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
     }
+    const { userId, userRole, negocioId } = ctx;
+    const gate = await checkFeatureGate(negocioId, 'inactiveClients');
+    if (!gate.allowed) return gate.response;
 
     const sp = req.nextUrl.searchParams;
     const diasInactividad = Math.min(Math.max(parseInt(sp.get('dias') || '90'), 1), 730);
@@ -64,6 +68,7 @@ export async function GET(req: NextRequest) {
         COUNT(ci."id") FILTER (WHERE ci."estado" = 'NO_SHOW')::INT AS no_shows
       FROM "Cliente" c
       INNER JOIN "Cita" ci ON ci."cliente_id" = c."id"
+      WHERE c."negocioId" = ${negocioId} AND ci."negocioId" = ${negocioId}
       GROUP BY c."id", c."nombre", c."telefono"
       HAVING
         -- Last completed appointment is before cutoff date
@@ -98,6 +103,7 @@ export async function GET(req: NextRequest) {
       // Get all completed appointments for these clients to find the absolute latest one (with service & professional)
       const lastCompletedAppointments = await prisma.cita.findMany({
         where: {
+          negocioId,
           cliente_id: { in: allRawIds },
           estado: 'COMPLETADA'
         },

@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { Prisma } from '@prisma/client';
-import { requireReporteRole, parseReportFilters, safeRate, computeDelta } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters, safeRate, computeDelta } from '@/lib/reportes-utils';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reports');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest) {
 
     // Attendance rate: only past appointments (fecha <= now)
     const pastWhere = {
+      negocioId,
       fecha: { gte: filters.from, lte: filters.to <= now ? filters.to : now },
       estado: { notIn: ['CANCELADA', 'PENDIENTE', 'CONFIRMADA', 'REPROGRAMADA'] as any },
       ...(filters.empleadoId ? { empleado_id: filters.empleadoId } : {}),
@@ -28,14 +30,16 @@ export async function GET(req: NextRequest) {
       prisma.cita.count({ where: { ...pastWhere, estado: 'NO_SHOW'    } }),
       filters.compare ? prisma.cita.count({
         where: {
-          fecha: { gte: filters.fromPrev, lte: filters.toPrev <= now ? filters.toPrev : now },
+        negocioId,
+        fecha: { gte: filters.fromPrev, lte: filters.toPrev <= now ? filters.toPrev : now },
           estado: 'COMPLETADA',
           ...(filters.empleadoId ? { empleado_id: filters.empleadoId } : {}),
         }
       }) : Promise.resolve(0),
       filters.compare ? prisma.cita.count({
         where: {
-          fecha: { gte: filters.fromPrev, lte: filters.toPrev <= now ? filters.toPrev : now },
+        negocioId,
+        fecha: { gte: filters.fromPrev, lte: filters.toPrev <= now ? filters.toPrev : now },
           estado: 'NO_SHOW',
           ...(filters.empleadoId ? { empleado_id: filters.empleadoId } : {}),
         }
@@ -55,7 +59,7 @@ export async function GET(req: NextRequest) {
         COUNT(*) FILTER (WHERE "estado" = 'NO_SHOW')    AS no_show,
         COUNT(*) FILTER (WHERE "estado" NOT IN ('CANCELADA', 'PENDIENTE', 'CONFIRMADA', 'REPROGRAMADA')) AS pasadas
       FROM "Cita"
-      WHERE "fecha" >= ${filters.from} AND "fecha" <= ${filters.to}
+      WHERE "negocioId" = ${negocioId} AND "fecha" >= ${filters.from} AND "fecha" <= ${filters.to}
         ${empFilter}
       GROUP BY semana
       ORDER BY semana
@@ -70,7 +74,7 @@ export async function GET(req: NextRequest) {
     // Attendance by professional
     const porEmpleadoRaw = await prisma.cita.groupBy({
       by: ['empleado_id'],
-      where: { fecha: { gte: filters.from, lte: filters.to }, estado: { in: ['COMPLETADA', 'NO_SHOW'] } },
+      where: { negocioId, fecha: { gte: filters.from, lte: filters.to }, estado: { in: ['COMPLETADA', 'NO_SHOW'] } },
       _count: { id: true },
     });
     const empIds = porEmpleadoRaw.map((r: any) => r.empleado_id);
@@ -79,7 +83,7 @@ export async function GET(req: NextRequest) {
 
     const completadasByEmp = await prisma.cita.groupBy({
       by: ['empleado_id'],
-      where: { fecha: { gte: filters.from, lte: filters.to }, estado: 'COMPLETADA' },
+      where: { negocioId, fecha: { gte: filters.from, lte: filters.to }, estado: 'COMPLETADA' },
       _count: { id: true },
     });
     const completadasEmpMap = Object.fromEntries(completadasByEmp.map((r: any) => [r.empleado_id, r._count.id]));
@@ -100,12 +104,12 @@ export async function GET(req: NextRequest) {
     // Attendance by service
     const porServicioRaw = await prisma.cita.groupBy({
       by: ['servicio_id'],
-      where: { fecha: { gte: filters.from, lte: filters.to }, estado: { in: ['COMPLETADA', 'NO_SHOW'] } },
+      where: { negocioId, fecha: { gte: filters.from, lte: filters.to }, estado: { in: ['COMPLETADA', 'NO_SHOW'] } },
       _count: { id: true },
     });
     const completadasByServ = await prisma.cita.groupBy({
       by: ['servicio_id'],
-      where: { fecha: { gte: filters.from, lte: filters.to }, estado: 'COMPLETADA' },
+      where: { negocioId, fecha: { gte: filters.from, lte: filters.to }, estado: 'COMPLETADA' },
       _count: { id: true },
     });
     const completadasServMap = Object.fromEntries(completadasByServ.map((r: any) => [r.servicio_id, r._count.id]));

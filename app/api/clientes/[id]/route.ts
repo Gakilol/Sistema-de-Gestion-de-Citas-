@@ -9,7 +9,7 @@ import { isExactClientDirectoryMatch, searchClientDirectory } from '@/lib/client
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const { userId, userRole, userEmail } = getUserContext(req);
+    const { userId, userRole, userEmail, negocioId } = getUserContext(req);
 
     if (!userRole) {
       return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
@@ -32,7 +32,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       }
     });
 
-    if (!clienteOriginal) {
+    if (!clienteOriginal || (negocioId && clienteOriginal.negocioId !== negocioId)) {
       return NextResponse.json({ error: 'Cliente no encontrado' }, { status: 404 });
     }
 
@@ -63,7 +63,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
     // Validar teléfono duplicado (solo si se provee uno)
     if (telefonoNormalizado) {
-      const duplicadoTel = (await searchClientDirectory(telefonoNormalizado, { limit: 8 }))
+      const duplicadoTel = (await searchClientDirectory(telefonoNormalizado, { limit: 8, negocioId: negocioId || undefined }))
         .find((client) => client.id !== id && isExactClientDirectoryMatch(client, telefonoNormalizado));
       if (duplicadoTel) {
         return NextResponse.json(
@@ -75,7 +75,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
     // Validar correo duplicado (solo si se provee uno)
     if (correoNormalizado) {
-      const duplicadoEmail = (await searchClientDirectory(correoNormalizado, { limit: 8 }))
+      const duplicadoEmail = (await searchClientDirectory(correoNormalizado, { limit: 8, negocioId: negocioId || undefined }))
         .find((client) => client.id !== id && isExactClientDirectoryMatch(client, correoNormalizado));
       if (duplicadoEmail) {
         return NextResponse.json(
@@ -129,7 +129,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const { userId, userRole, userEmail } = getUserContext(req);
+    const { userId, userRole, userEmail, negocioId } = getUserContext(req);
     const ipAddress = getClientIp(req.headers);
     const userAgent = req.headers.get('user-agent') || undefined;
     
@@ -137,7 +137,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       where: { id }
     });
 
-    if (!cliente) {
+    if (!cliente || (negocioId && cliente.negocioId !== negocioId)) {
       return NextResponse.json({ error: 'Cliente no encontrado' }, { status: 404 });
     }
 

@@ -9,6 +9,7 @@ import {
   Calendar,
   CalendarClock,
   ChevronRight,
+  Crown,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -17,6 +18,7 @@ import {
   Scissors,
   Settings,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Sun,
   Tag,
@@ -27,6 +29,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/auth-provider';
+import { PushNotificationsToggle } from '@/components/mobile/PushNotificationsToggle';
+import { clearMobileTokens, getMobileTokens } from '@/lib/platform/secure-storage';
 import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/utils';
 
@@ -35,6 +39,7 @@ interface MenuItem {
   href: string;
   icon: React.ElementType;
   roles: string[];
+  badge?: string;
 }
 
 interface MenuGroup {
@@ -44,23 +49,25 @@ interface MenuGroup {
 
 const menuGroups: MenuGroup[] = [
   {
-    label: 'Lo más usado',
+    label: 'Día a día',
     items: [
-      { title: 'Inicio', href: '/dashboard', icon: LayoutDashboard, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
-      { title: 'Modo recepción', href: '/recepcion', icon: Accessibility, roles: ['ADMIN', 'EMPLEADO'] },
       { title: 'Agenda', href: '/citas', icon: Calendar, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
-      { title: 'Asistente', href: '/asistente', icon: Sparkles, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
+      { title: 'Inicio', href: '/dashboard', icon: LayoutDashboard, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
       { title: 'Clientes', href: '/clientes', icon: Users, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
+      { title: 'Asistente IA', href: '/asistente', icon: Sparkles, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
+      { title: 'Modo recepción', href: '/recepcion', icon: Accessibility, roles: ['ADMIN', 'EMPLEADO'] },
     ],
   },
   {
-    label: 'Más herramientas',
+    label: 'Mi local',
     items: [
+      { title: 'Personal e invitaciones', href: '/empleados', icon: UserRound, roles: ['ADMIN', 'TECH_SUPPORT'] },
       { title: 'Servicios', href: '/servicios', icon: Scissors, roles: ['ADMIN', 'TECH_SUPPORT'] },
       { title: 'Categorías', href: '/categorias', icon: Tag, roles: ['ADMIN', 'TECH_SUPPORT'] },
-      { title: 'Personal', href: '/empleados', icon: UserRound, roles: ['ADMIN', 'TECH_SUPPORT'] },
       { title: 'Reportes', href: '/reportes', icon: BarChart3, roles: ['ADMIN', 'TECH_SUPPORT'] },
       { title: 'Clientes inactivos', href: '/clientes-inactivos', icon: UserX, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
+      { title: 'Mi Plan Pro', href: '/planes', icon: Crown, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
+      { title: 'Instalar App', href: '/descargar', icon: Smartphone, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
       { title: 'Configuración', href: '/configuracion', icon: Settings, roles: ['ADMIN', 'EMPLEADO', 'TECH_SUPPORT'] },
       { title: 'Auditoría', href: '/auditoria', icon: ShieldCheck, roles: ['ADMIN', 'TECH_SUPPORT'] },
     ],
@@ -71,20 +78,22 @@ const pageNames: Record<string, string> = {
   '/dashboard': 'Inicio',
   '/recepcion': 'Modo recepción',
   '/citas': 'Agenda',
-  '/asistente': 'Asistente',
+  '/asistente': 'Asistente IA',
   '/clientes': 'Clientes',
   '/clientes-inactivos': 'Clientes inactivos',
   '/servicios': 'Servicios',
   '/categorias': 'Categorías',
   '/empleados': 'Personal',
   '/reportes': 'Reportes',
+  '/planes': 'Mi Plan',
+  '/descargar': 'Instalar App',
   '/configuracion': 'Configuración',
   '/auditoria': 'Auditoría',
 };
 
 const roleLabels: Record<string, string> = {
-  ADMIN: 'Administrador',
-  EMPLEADO: 'Empleado',
+  ADMIN: 'Dueño / Admin',
+  EMPLEADO: 'Colaborador',
   TECH_SUPPORT: 'Soporte técnico',
 };
 
@@ -92,15 +101,15 @@ function isCurrentPath(pathname: string, href: string) {
   return pathname === href || (href !== '/dashboard' && pathname.startsWith(`${href}/`));
 }
 
-function getPageName(pathname: string) {
+function getPageName(pathname: string, fallbackName: string) {
   const route = Object.keys(pageNames)
     .sort((a, b) => b.length - a.length)
     .find((href) => isCurrentPath(pathname, href));
 
-  return route ? pageNames[route] : BRAND.productName;
+  return route ? pageNames[route] : fallbackName;
 }
 
-function BrandMark({ compact = false }: { compact?: boolean }) {
+function BrandMark({ compact = false, title, subtitle }: { compact?: boolean; title: string; subtitle: string }) {
   return (
     <div className="flex min-w-0 items-center gap-3">
       <span className="relative flex size-9 shrink-0 items-center justify-center rounded-[11px] border border-primary/25 bg-primary/10 text-primary">
@@ -109,11 +118,11 @@ function BrandMark({ compact = false }: { compact?: boolean }) {
       </span>
       {!compact && (
         <span className="min-w-0">
-          <span className="block text-[19px] font-black leading-none tracking-[-0.045em] text-sidebar-foreground">
-            {BRAND.productName}
+          <span className="block truncate text-[18px] font-black leading-none tracking-[-0.04em] text-sidebar-foreground">
+            {title}
           </span>
-          <span className="mt-1 block truncate text-[9px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-            {BRAND.descriptor}
+          <span className="mt-1 block truncate text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+            {subtitle}
           </span>
         </span>
       )}
@@ -150,7 +159,7 @@ function ThemeToggle() {
   );
 }
 
-function UserCard({ nombre, rol }: { nombre: string; rol: string }) {
+function UserCard({ nombre, rol, planLabel }: { nombre: string; rol: string; planLabel: string }) {
   const initials = nombre
     .split(' ')
     .filter(Boolean)
@@ -169,8 +178,8 @@ function UserCard({ nombre, rol }: { nombre: string; rol: string }) {
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-bold leading-tight text-sidebar-foreground">{nombre}</span>
-        <span className="mt-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
-          {roleLabels[rol] ?? rol}
+        <span className="mt-1 block truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+          {roleLabels[rol] ?? rol} · {planLabel}
         </span>
       </span>
       <ChevronRight className="size-3.5 text-muted-foreground/60 transition-transform duration-150 group-hover:translate-x-0.5" />
@@ -180,12 +189,30 @@ function UserCard({ nombre, rol }: { nombre: string; rol: string }) {
 
 function SidebarContent({ onClose }: { onClose?: () => void }) {
   const pathname = usePathname();
-  const { user } = useAuth();
+  const { user, negocio, suscripcion } = useAuth();
+
+  const businessTitle = negocio?.nombre || BRAND.appName;
+  const businessSub = negocio?.subtitulo || 'NovaCita';
+  const planCode = suscripcion?.entitlements?.effectivePlan || 'FREE';
+  const planLabel =
+    planCode === 'FOUNDER'
+      ? 'Fundador'
+      : planCode === 'PRO_ANUAL'
+        ? 'Pro Anual'
+        : planCode === 'PRO_MENSUAL'
+          ? 'Pro Mensual'
+          : 'Gratis';
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      const tokens = await getMobileTokens();
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rememberToken: tokens.rememberToken || undefined }),
+      });
     } finally {
+      await clearMobileTokens();
       window.location.href = '/login';
     }
   };
@@ -193,8 +220,8 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       <div className="flex h-20 shrink-0 items-center justify-between px-5">
-        <Link href="/dashboard" onClick={onClose} aria-label={`Ir al dashboard de ${BRAND.productName}`}>
-          <BrandMark />
+        <Link href="/citas" onClick={onClose} aria-label={`Ir a la agenda de ${businessTitle}`}>
+          <BrandMark title={businessTitle} subtitle={businessSub} />
         </Link>
         {onClose && (
           <button
@@ -208,7 +235,7 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
         )}
       </div>
 
-      <nav aria-label="Navegación principal" className="flex-1 overflow-y-auto px-3 pb-3 pt-3">
+      <nav aria-label="Navegación principal" className="flex-1 overflow-y-auto px-3 pb-3 pt-2">
         {menuGroups.map((group) => {
           const visibleItems = group.items.filter((item) => item.roles.includes(user?.rol ?? 'EMPLEADO'));
           if (visibleItems.length === 0) return null;
@@ -221,6 +248,7 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
                   const active = isCurrentPath(pathname, item.href);
+                  const isPlanItem = item.href === '/planes';
                   return (
                     <Link
                       key={item.href}
@@ -239,8 +267,16 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
                           <span className="absolute left-1/2 top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-sidebar" />
                         </span>
                       )}
-                      <item.icon className={cn('size-[17px] shrink-0', active ? 'text-primary' : 'text-muted-foreground/80 group-hover:text-sidebar-foreground')} strokeWidth={active ? 2 : 1.7} />
-                      <span className="flex-1">{item.title}</span>
+                      <item.icon
+                        className={cn('size-[17px] shrink-0', active || isPlanItem ? 'text-primary' : 'text-muted-foreground/80 group-hover:text-sidebar-foreground')}
+                        strokeWidth={active ? 2 : 1.7}
+                      />
+                      <span className="flex-1 truncate">{item.title}</span>
+                      {isPlanItem && (
+                        <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-extrabold text-primary">
+                          {planLabel}
+                        </span>
+                      )}
                     </Link>
                   );
                 })}
@@ -248,10 +284,18 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
             </section>
           );
         })}
+
+        <div className="px-2 pb-2">
+          <PushNotificationsToggle />
+        </div>
       </nav>
 
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 pb-3 pt-2.5">
-        {user && <div className="-mx-3 mb-2"><UserCard nombre={user.nombre} rol={user.rol} /></div>}
+        {user && (
+          <div className="-mx-3 mb-2">
+            <UserCard nombre={user.nombre} rol={user.rol} planLabel={planLabel} />
+          </div>
+        )}
         <ThemeToggle />
         <button
           type="button"
@@ -262,7 +306,7 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
           <span>Cerrar sesión</span>
         </button>
         <p className="px-3 pt-2 text-[9px] font-semibold tracking-[0.08em] text-muted-foreground/45">
-          {BRAND.productName} v{BRAND.version}
+          {BRAND.appName} v{BRAND.version}
         </p>
       </div>
     </div>
@@ -271,9 +315,14 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
 
 function MobileHeader({ onOpen }: { onOpen: () => void }) {
   const pathname = usePathname();
+  const { negocio } = useAuth();
+  const businessName = negocio?.nombre || BRAND.appName;
 
   return (
-    <header data-agenda-header={pathname === '/citas' ? true : undefined} className="pt-safe fixed inset-x-0 top-0 z-40 flex h-16 items-center gap-3 border-b border-sidebar-border/70 bg-sidebar/94 px-3 backdrop-blur-xl lg:hidden">
+    <header
+      data-agenda-header={pathname === '/citas' ? true : undefined}
+      className="pt-safe fixed inset-x-0 top-0 z-40 flex h-16 items-center gap-3 border-b border-sidebar-border/70 bg-sidebar/94 px-3 backdrop-blur-xl lg:hidden"
+    >
       <button
         type="button"
         onClick={onOpen}
@@ -283,15 +332,25 @@ function MobileHeader({ onOpen }: { onOpen: () => void }) {
         <Menu className="size-5" strokeWidth={1.8} />
       </button>
       <div className="min-w-0 flex-1">
-        {pathname !== '/citas' && <span className="block text-[10px] font-bold uppercase tracking-[0.15em] text-primary">{BRAND.productName}</span>}
-        {pathname === '/citas' ? <h1 className="text-xl font-bold text-center">Agenda</h1> : <span className="block truncate text-sm font-bold text-sidebar-foreground">{getPageName(pathname)}</span>}
+        {pathname !== '/citas' && (
+          <span className="block truncate text-[10px] font-bold uppercase tracking-[0.15em] text-primary">
+            {businessName}
+          </span>
+        )}
+        {pathname === '/citas' ? (
+          <h1 className="truncate text-center text-lg font-extrabold">{businessName}</h1>
+        ) : (
+          <span className="block truncate text-sm font-bold text-sidebar-foreground">
+            {getPageName(pathname, businessName)}
+          </span>
+        )}
       </div>
       <Link
-        href="/configuracion"
-        aria-label="Abrir perfil y configuración"
-        className="flex size-11 items-center justify-center rounded-xl text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-sidebar-accent hover:text-sidebar-foreground active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-sidebar-ring/45"
+        href="/planes"
+        aria-label="Ver plan del local"
+        className="flex size-11 items-center justify-center rounded-xl text-primary transition-[background-color,color,transform] duration-150 hover:bg-sidebar-accent active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-sidebar-ring/45"
       >
-        <UserRound className="size-5" strokeWidth={1.7} />
+        <Crown className="size-5" strokeWidth={1.8} />
       </Link>
     </header>
   );
@@ -300,13 +359,17 @@ function MobileHeader({ onOpen }: { onOpen: () => void }) {
 function MobileBottomNav({ onOpen }: { onOpen: () => void }) {
   const pathname = usePathname();
   const items = [
-    { title: 'Inicio', href: '/dashboard', icon: LayoutDashboard },
     { title: 'Agenda', href: '/citas', icon: Calendar },
     { title: 'Clientes', href: '/clientes', icon: Users },
+    { title: 'Asistente', href: '/asistente', icon: Sparkles },
   ];
 
   return (
-    <nav data-mobile-bottom-nav aria-label="Navegación rápida" className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-sidebar-border/75 bg-sidebar/96 px-2 backdrop-blur-xl md:hidden">
+    <nav
+      data-mobile-bottom-nav
+      aria-label="Navegación rápida"
+      className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-sidebar-border/75 bg-sidebar/96 px-2 backdrop-blur-xl md:hidden"
+    >
       <div className="grid h-[4.5rem] grid-cols-4">
         {items.map((item) => {
           const active = isCurrentPath(pathname, item.href);
@@ -320,7 +383,11 @@ function MobileBottomNav({ onOpen }: { onOpen: () => void }) {
                 active ? 'text-primary' : 'text-muted-foreground',
               )}
             >
-              {active && <span aria-hidden="true" className="absolute inset-x-4 top-0 h-px bg-primary"><span className="absolute left-1/2 top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-sidebar" /></span>}
+              {active && (
+                <span aria-hidden="true" className="absolute inset-x-4 top-0 h-px bg-primary">
+                  <span className="absolute left-1/2 top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-sidebar" />
+                </span>
+              )}
               <item.icon className="size-[21px]" strokeWidth={active ? 2.1 : 1.7} />
               <span className="truncate">{item.title}</span>
             </Link>
@@ -345,7 +412,9 @@ export function AdminSidebar() {
 
   useEffect(() => {
     document.body.style.overflow = mobileOpen ? 'hidden' : '';
-    return () => { document.body.style.overflow = ''; };
+    return () => {
+      document.body.style.overflow = '';
+    };
   }, [mobileOpen]);
 
   return (

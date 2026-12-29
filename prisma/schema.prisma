@@ -7,8 +7,165 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Negocio {
+  id               String   @id @default(dbgenerated("gen_random_uuid()"))
+  slug             String   @unique
+  nombre           String
+  subtitulo        String?  @default("Salón & Barber")
+  tipoNegocio      String   @default("BARBERIA")
+  telefonoWhatsapp String?
+  zonaHoraria      String   @default("America/Costa_Rica")
+  logoUrl          String?
+  esFundador       Boolean  @default(false)
+  activo           Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  empleados          Empleado[]
+  servicios          Servicio[]
+  categorias         Categoria[]
+  citas              Cita[]
+  clientes           Cliente[]
+  preferencias       ClientePreferencia[]
+  listaEspera        ListaEspera[]
+  configuracion      Configuracion?
+  invitaciones       InvitacionEmpleado[]
+  suscripcion        SuscripcionNegocio?
+  pagos              PagoSuscripcion[]
+  suscripcionesPush  SuscripcionPush[]
+  auditLogs          AuditLog[]
+  borradoresIA       IaBorrador[]
+  conversacionesIA   IaConversacion[]
+}
+
+model InvitacionEmpleado {
+  id             String     @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId      String
+  creadoPorId    String
+  nombreSugerido String
+  especialidad   String?
+  rol            RolUsuario @default(EMPLEADO)
+  esAgendable    Boolean    @default(true)
+  tokenHash      String     @unique
+  codigoCorto    String     @unique
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime   @default(now())
+
+  negocio   Negocio  @relation(fields: [negocioId], references: [id], onDelete: Cascade)
+  creadoPor Empleado @relation("InvitacionesCreadas", fields: [creadoPorId], references: [id], onDelete: Cascade)
+
+  @@index([negocioId, createdAt])
+  @@index([expiresAt])
+}
+
+enum PlanSuscripcion {
+  FREE
+  PRO_MENSUAL
+  PRO_ANUAL
+  FOUNDER
+}
+
+enum EstadoSuscripcion {
+  ACTIVA
+  PRUEBA
+  GRACIA
+  VENCIDA
+  CANCELADA
+}
+
+enum ProveedorPago {
+  PAYPAL
+  MANUAL_TRANSFER
+  TILOPAY
+  GOOGLE_PLAY
+  APPLE_IAP
+}
+
+enum EstadoPago {
+  PENDIENTE
+  APROBADO
+  RECHAZADO
+  REEMBOLSADO
+}
+
+model SuscripcionNegocio {
+  id                   String            @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId            String            @unique
+  plan                 PlanSuscripcion   @default(FREE)
+  estado               EstadoSuscripcion @default(ACTIVA)
+  proveedor            ProveedorPago     @default(PAYPAL)
+  paypalSubscriptionId String?           @unique
+  inicioPeriodo        DateTime          @default(now())
+  finPeriodo           DateTime?
+  finGracia            DateTime?
+  cancelAtPeriodEnd    Boolean           @default(false)
+  notasInternas        String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  negocio Negocio           @relation(fields: [negocioId], references: [id], onDelete: Cascade)
+  pagos   PagoSuscripcion[]
+
+  @@index([plan, estado])
+  @@index([finPeriodo])
+}
+
+model PagoSuscripcion {
+  id              String          @id @default(dbgenerated("gen_random_uuid()"))
+  suscripcionId   String
+  negocioId       String
+  planSolicitado  PlanSuscripcion
+  proveedor       ProveedorPago   @default(PAYPAL)
+  estado          EstadoPago      @default(PENDIENTE)
+  montoCentavos   Int
+  moneda          String          @default("USD")
+  referencia      String          @unique
+  externalOrderId String?         @unique
+  comprobanteNota String?
+  aprobadoPorId   String?
+  aprobadoAt      DateTime?
+  metadata        Json?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  suscripcion SuscripcionNegocio @relation(fields: [suscripcionId], references: [id], onDelete: Cascade)
+  negocio     Negocio            @relation(fields: [negocioId], references: [id], onDelete: Cascade)
+
+  @@index([negocioId, createdAt])
+  @@index([estado, createdAt])
+}
+
+enum PlataformaPush {
+  WEB_PUSH
+  ANDROID_FCM
+  IOS_APNS
+}
+
+model SuscripcionPush {
+  id              String         @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId       String
+  empleadoId      String
+  plataforma      PlataformaPush @default(WEB_PUSH)
+  endpointOrToken String         @unique
+  p256dh          String?
+  auth            String?
+  deviceLabel     String?
+  activo          Boolean        @default(true)
+  lastUsedAt      DateTime       @default(now())
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  negocio  Negocio  @relation(fields: [negocioId], references: [id], onDelete: Cascade)
+  empleado Empleado @relation(fields: [empleadoId], references: [id], onDelete: Cascade)
+
+  @@index([negocioId, empleadoId, activo])
+}
+
 model Empleado {
   id            String     @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId     String     @default("00000000-0000-4000-8000-000000000001")
   nombre        String
   correo        String     @unique
   telefono      String?
@@ -19,12 +176,14 @@ model Empleado {
   rol           RolUsuario @default(EMPLEADO)
   activo        Boolean    @default(true)
   esAgendable   Boolean    @default(true)
+  ordenAgenda   Int        @default(100)
 
+  negocio                      Negocio                @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   citas                        Cita[]                 @relation("EmpleadoAsignado")
   citasCreadas                 Cita[]                 @relation("CreadorCita")
   clientesCreados              Cliente[]              @relation("ClienteCreador")
-  borradoresIA                IaBorrador[]
-  conversacionesIA            IaConversacion[]
+  borradoresIA                 IaBorrador[]
+  conversacionesIA             IaConversacion[]
   descansos                    DescansoEmpleado[]
   bloqueos                     BloqueoHorario[]
   vacaciones                   VacacionesEmpleado[]
@@ -33,13 +192,18 @@ model Empleado {
   preferenciasClienteCreadas   ClientePreferencia[]   @relation("PreferenciaClienteCreador")
   entradasListaEsperaCreadas   ListaEspera[]          @relation("ListaEsperaCreador")
   entradasListaEsperaAsignadas ListaEspera[]          @relation("ListaEsperaProfesional")
+  invitacionesCreadas          InvitacionEmpleado[]   @relation("InvitacionesCreadas")
+  suscripcionesPush            SuscripcionPush[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([negocioId, activo])
 }
 
 model Servicio {
   id           String  @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId    String  @default("00000000-0000-4000-8000-000000000001")
   nombre       String
   descripcion  String?
   duracion     Int
@@ -47,14 +211,18 @@ model Servicio {
   categoria_id String?
   activo       Boolean @default(true)
 
+  negocio       Negocio        @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   citas         Cita[]
   categoriaRel  Categoria?     @relation(fields: [categoria_id], references: [id], onDelete: SetNull)
   citaServicios CitaServicio[]
   listaEspera   ListaEspera[]
+
+  @@index([negocioId, activo])
 }
 
 model Cita {
   id               String     @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId        String     @default("00000000-0000-4000-8000-000000000001")
   cliente_id       String?
   cliente_nombre   String
   cliente_telefono String?
@@ -75,6 +243,7 @@ model Cita {
   no_show_at    DateTime? // Set when estado changes to NO_SHOW
   cancel_reason String? // Optional reason for cancellation
 
+  negocio       Negocio        @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   cliente       Cliente?       @relation(fields: [cliente_id], references: [id])
   servicio      Servicio       @relation(fields: [servicio_id], references: [id])
   empleado      Empleado       @relation("EmpleadoAsignado", fields: [empleado_id], references: [id])
@@ -84,6 +253,8 @@ model Cita {
 
   whatsapp_reminder_sent    Boolean   @default(false)
   whatsapp_reminder_sent_at DateTime?
+  push_reminder_sent        Boolean   @default(false)
+  push_reminder_sent_at     DateTime?
 
   // Traslape Controlado
   allowOverlap         Boolean   @default(false)
@@ -91,6 +262,8 @@ model Cita {
   overlapConfirmedById String?
   overlapConfirmedAt   DateTime?
 
+  @@index([negocioId, fecha])
+  @@index([negocioId, created_at])
   @@index([empleado_id])
   @@index([estado])
   @@index([fecha])
@@ -100,6 +273,7 @@ model Cita {
   @@index([cancelled_at])
   @@index([completed_at])
   @@index([whatsapp_reminder_sent, fecha, estado])
+  @@index([push_reminder_sent, fecha, estado])
 }
 
 enum RolUsuario {
@@ -154,15 +328,19 @@ model VacacionesEmpleado {
 
 model Configuracion {
   id         String   @id @default("default")
+  negocioId  String   @unique @default("00000000-0000-4000-8000-000000000001")
   negocio    Json? // { nombre, subtitulo, telefono, whatsapp, direccion, web, zona_horaria }
   horarios   Json? // Default general schedule
   whatsapp   Json? // { numero, confirmar, recordatorio, cancelacion, msgExtra }
   apariencia Json? // { tema, branding }
   updatedAt  DateTime @updatedAt
+
+  negocioRel Negocio @relation(fields: [negocioId], references: [id], onDelete: Cascade)
 }
 
 model AuditLog {
   id           String   @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId    String?
   entidad      String // Cita, Empleado, Servicio, Configuracion (kept for compatibility)
   entidadId    String // (kept for compatibility)
   accion       String // CREAR, ACTUALIZAR, ELIMINAR, CANCELAR (kept for compatibility)
@@ -191,9 +369,11 @@ model AuditLog {
   errorMessage String?
   createdAt    DateTime @default(now())
 
+  negocio Negocio? @relation(fields: [negocioId], references: [id], onDelete: SetNull)
+
+  @@index([negocioId, createdAt])
   @@index([entidad, entidadId])
   @@index([fecha])
-  // Nuevos índices
   @@index([createdAt])
   @@index([userId])
   @@index([module])
@@ -204,6 +384,7 @@ model AuditLog {
 
 model Cliente {
   id              String   @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId       String   @default("00000000-0000-4000-8000-000000000001")
   nombre          String
   telefono        String?
   cedula          String?
@@ -213,11 +394,13 @@ model Cliente {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  negocio      Negocio              @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   citas        Cita[]
   creador      Empleado?            @relation("ClienteCreador", fields: [createdByUserId], references: [id], onDelete: SetNull)
   preferencias ClientePreferencia[]
   listaEspera  ListaEspera[]
 
+  @@index([negocioId, createdAt])
   @@index([createdByUserId])
 }
 
@@ -231,6 +414,7 @@ enum TipoPreferenciaCliente {
 
 model ClientePreferencia {
   id        String                 @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId String                 @default("00000000-0000-4000-8000-000000000001")
   clienteId String
   tipo      TipoPreferenciaCliente
   titulo    String
@@ -239,9 +423,11 @@ model ClientePreferencia {
   createdAt DateTime               @default(now())
   updatedAt DateTime               @updatedAt
 
+  negocio Negocio  @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   cliente Cliente  @relation(fields: [clienteId], references: [id], onDelete: Cascade)
   creador Empleado @relation("PreferenciaClienteCreador", fields: [createdBy], references: [id], onDelete: Restrict)
 
+  @@index([negocioId, clienteId])
   @@index([clienteId, createdAt])
   @@index([tipo])
 }
@@ -255,6 +441,7 @@ enum EstadoListaEspera {
 
 model ListaEspera {
   id               String            @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId        String            @default("00000000-0000-4000-8000-000000000001")
   clienteId        String
   servicioId       String?
   empleadoId       String?
@@ -269,11 +456,13 @@ model ListaEspera {
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
+  negocio     Negocio   @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   cliente     Cliente   @relation(fields: [clienteId], references: [id], onDelete: Cascade)
   servicio    Servicio? @relation(fields: [servicioId], references: [id], onDelete: SetNull)
   profesional Empleado? @relation("ListaEsperaProfesional", fields: [empleadoId], references: [id], onDelete: SetNull)
   creador     Empleado  @relation("ListaEsperaCreador", fields: [createdBy], references: [id], onDelete: Restrict)
 
+  @@index([negocioId, estado, prioridad, createdAt])
   @@index([estado, prioridad, createdAt])
   @@index([clienteId])
   @@index([servicioId])
@@ -282,14 +471,20 @@ model ListaEspera {
 
 model Categoria {
   id        String   @id @default(dbgenerated("gen_random_uuid()"))
-  nombre    String   @unique
+  negocioId String   @default("00000000-0000-4000-8000-000000000001")
+  nombre    String
   color     String?  @default("#6366f1")
   activo    Boolean  @default(true)
   orden     Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  negocio   Negocio    @relation(fields: [negocioId], references: [id], onDelete: Restrict)
   servicios Servicio[]
+
+  @@unique([negocioId, nombre])
+  @@index([negocioId])
+  @@index([nombre])
 }
 
 model CitaServicio {
@@ -340,48 +535,54 @@ model DispositivoRecordado {
 }
 
 model IaBorrador {
-  id        String   @id @default(dbgenerated("gen_random_uuid()"))
-  userId    String
-  revision  Int      @default(1)
-  estado    String   @default("BORRADOR")
-  payload   Json
-  expiresAt DateTime
-  citaId    String?  @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  usuario   Empleado @relation(fields: [userId], references: [id], onDelete: Cascade)
-  cita      Cita?    @relation(fields: [citaId], references: [id], onDelete: SetNull)
+  id             String           @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId      String           @default("00000000-0000-4000-8000-000000000001")
+  userId         String
+  revision       Int              @default(1)
+  estado         String           @default("BORRADOR")
+  payload        Json
+  expiresAt      DateTime
+  citaId         String?          @unique
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  negocio        Negocio          @relation(fields: [negocioId], references: [id], onDelete: Cascade)
+  usuario        Empleado         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cita           Cita?            @relation(fields: [citaId], references: [id], onDelete: SetNull)
   conversaciones IaConversacion[]
 
+  @@index([negocioId, userId, estado, expiresAt])
   @@index([userId, estado, expiresAt])
 }
 
 model IaLimite {
-  clave   String   @id
-  ventana DateTime
+  clave    String   @id
+  ventana  DateTime
   cantidad Int
 }
 
 model IaConversacion {
-  id          String   @id @default(dbgenerated("gen_random_uuid()"))
-  userId      String
-  borradorId  String?
-  titulo      String
-  updatedAt   DateTime @updatedAt
-  usuario     Empleado @relation(fields: [userId], references: [id], onDelete: Cascade)
-  borrador    IaBorrador? @relation(fields: [borradorId], references: [id], onDelete: SetNull)
-  turnos      IaTurno[]
+  id         String      @id @default(dbgenerated("gen_random_uuid()"))
+  negocioId  String      @default("00000000-0000-4000-8000-000000000001")
+  userId     String
+  borradorId String?
+  titulo     String
+  updatedAt  DateTime    @updatedAt
+  negocio    Negocio     @relation(fields: [negocioId], references: [id], onDelete: Cascade)
+  usuario    Empleado    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  borrador   IaBorrador? @relation(fields: [borradorId], references: [id], onDelete: SetNull)
+  turnos     IaTurno[]
 
+  @@index([negocioId, userId, updatedAt])
   @@index([userId, updatedAt, id])
   @@index([borradorId])
 }
 
 model IaTurno {
-  id             Int      @id @default(autoincrement())
+  id             Int            @id @default(autoincrement())
   conversacionId String
   entrada        String?
   respuesta      String
-  viaVoz         Boolean  @default(false)
+  viaVoz         Boolean        @default(false)
   evento         String?
   conversacion   IaConversacion @relation(fields: [conversacionId], references: [id], onDelete: Cascade)
 

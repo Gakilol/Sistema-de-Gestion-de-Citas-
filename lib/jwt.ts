@@ -6,6 +6,7 @@ export interface CustomJWTPayload extends JWTPayload {
   id: string;
   email: string;
   rol: string;
+  negocioId?: string;
 }
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60 * 24;

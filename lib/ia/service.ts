@@ -74,15 +74,16 @@ const PRIVACY_REJECT_SPOKEN =
   'No pude procesar esa solicitud. Indica solo la acción, el cliente, el servicio y el horario.';
 
 export async function assistantCatalog(user: AssistantUser, db: Db = prisma) {
+  const tenantWhere = user.negocioId ? { negocioId: user.negocioId } : {};
   const [servicios, empleados] = await Promise.all([
     db.servicio.findMany({
-      where: { activo: true },
+      where: { activo: true, ...tenantWhere },
       select: { id: true, nombre: true, duracion: true },
       orderBy: { nombre: 'asc' },
       take: 200,
     }),
     db.empleado.findMany({
-      where: { activo: true, esAgendable: true, ...(user.rol === 'EMPLEADO' ? { id: user.id } : {}) },
+      where: { activo: true, esAgendable: true, ...tenantWhere, ...(user.rol === 'EMPLEADO' ? { id: user.id } : {}) },
       select: { id: true, nombre: true },
       orderBy: { nombre: 'asc' },
       take: 100,

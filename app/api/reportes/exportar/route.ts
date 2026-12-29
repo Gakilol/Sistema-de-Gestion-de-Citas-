@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { requireReporteRole, parseReportFilters } from '@/lib/reportes-utils';
+import { requireReporteAccess, parseReportFilters } from '@/lib/reportes-utils';
 
 export async function GET(req: NextRequest) {
-  const authError = requireReporteRole(req);
-  if (authError) return authError;
+  const access = await requireReporteAccess(req, 'reportsExport');
+  if ('error' in access) return access.error;
+  const { negocioId } = access;
 
   const parsed = parseReportFilters(req);
   if ('error' in parsed) return parsed.error;
@@ -16,6 +17,7 @@ export async function GET(req: NextRequest) {
   try {
     const citas = await prisma.cita.findMany({
       where: {
+        negocioId,
         fecha: { gte: filters.from, lte: filters.to },
         ...(filters.empleadoId ? { empleado_id: filters.empleadoId } : {}),
         ...(filters.servicioId  ? { servicio_id: filters.servicioId  } : {}),

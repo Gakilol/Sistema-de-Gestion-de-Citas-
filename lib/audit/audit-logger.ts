@@ -2,6 +2,7 @@ import { prisma } from '@/lib/db';
 import { sanitizeAuditData } from './sanitize-audit-data';
 
 export interface AuditLogOptions {
+  negocioId?: string | null;
   userId?: string | null;
   userName?: string | null;
   userEmail?: string | null;
@@ -88,6 +89,7 @@ export async function logAudit(options: AuditLogOptions): Promise<boolean> {
 
     await prisma.auditLog.create({
       data: {
+        negocioId: options.negocioId ?? null,
         // Old fields
         entidad: oldEntidad,
         entidadId: oldEntidadId,

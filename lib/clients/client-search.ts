@@ -17,6 +17,7 @@ type ClientSearchDb = {
 interface ClientSearchOptions {
   limit?: number;
   db?: ClientSearchDb;
+  negocioId?: string;
 }
 
 export type ClientResolution =
@@ -91,10 +92,14 @@ export async function searchClientDirectory(
     predicates.push(Prisma.sql`REGEXP_REPLACE(COALESCE("telefono", ''), '\\D', '', 'g') LIKE ${phonePattern} ESCAPE '\\'`);
   }
 
+  const whereClause = options.negocioId
+    ? Prisma.sql`"negocioId" = ${options.negocioId} AND (${Prisma.join(predicates, ' OR ')})`
+    : Prisma.join(predicates, ' OR ');
+
   const rows = await db.$queryRaw<ClientDirectoryMatch[]>(Prisma.sql`
     SELECT "id", "nombre", "telefono", "correo", "cedula"
     FROM "Cliente"
-    WHERE ${Prisma.join(predicates, ' OR ')}
+    WHERE ${whereClause}
     LIMIT ${Math.max(limit * 4, 24)}
   `);
 

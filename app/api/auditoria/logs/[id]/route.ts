@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { checkAuditAuth } from '@/lib/audit/audit-auth';
+import { checkAuditAccessWithPlan } from '@/lib/audit/audit-auth';
 import { mapLegacyAuditLog } from '@/lib/audit/audit-logger';
 
 type RouteContext = {
@@ -12,7 +12,7 @@ export async function GET(
   props: RouteContext
 ) {
   const params = await props.params;
-  const auth = checkAuditAuth(req);
+  const auth = await checkAuditAccessWithPlan(req);
   if ('error' in auth) return auth.error;
 
   const { id } = params;

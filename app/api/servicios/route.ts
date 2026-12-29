@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { z } from 'zod';
-import { getUserContext } from '@/lib/auth-helpers';
+import { requireTenantContext } from '@/lib/auth-helpers';
 
 const CreateServicioSchema = z.object({
   nombre: z.string().min(1, 'El nombre es obligatorio').max(150).trim(),
@@ -13,18 +13,25 @@ const CreateServicioSchema = z.object({
 
 export async function GET(req: NextRequest) {
   try {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
+      return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
+    }
     const busqueda = req.nextUrl.searchParams.get('q') || '';
     const servicios = await prisma.servicio.findMany({
       where: {
-        OR: busqueda ? [
-          { nombre: { contains: busqueda, mode: 'insensitive' } },
-          { descripcion: { contains: busqueda, mode: 'insensitive' } },
-          { categoria: { contains: busqueda, mode: 'insensitive' } },
-        ] : undefined,
+        negocioId: ctx.negocioId,
+        ...(busqueda
+          ? {
+              OR: [
+                { nombre: { contains: busqueda, mode: 'insensitive' } },
+                { descripcion: { contains: busqueda, mode: 'insensitive' } },
+                { categoria: { contains: busqueda, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
       },
-      include: {
-        categoriaRel: true
-      },
+      include: { categoriaRel: true },
       orderBy: { nombre: 'asc' },
     });
     return NextResponse.json({ servicios }, { status: 200 });
@@ -36,8 +43,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { userId, userRole, userEmail } = getUserContext(req);
-    if (userRole !== 'ADMIN' && userRole !== 'TECH_SUPPORT') {
+    const ctx = requireTenantContext(req);
+    if (!ctx) {
+      return NextResponse.json({ error: 'Usuario no autorizado' }, { status: 401 });
+    }
+    if (ctx.userRole !== 'ADMIN' && ctx.userRole !== 'TECH_SUPPORT') {
       return NextResponse.json({ error: 'Solo los administradores y soporte técnico pueden crear servicios' }, { status: 403 });
     }
 
@@ -50,7 +60,7 @@ export async function POST(req: NextRequest) {
     if (!parseResult.success) {
       return NextResponse.json(
         { error: 'Datos de servicio inválidos', detalles: parseResult.error.flatten().fieldErrors },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
@@ -58,7 +68,7 @@ export async function POST(req: NextRequest) {
 
     let legacyCategoria = catName || null;
     if (categoria_id) {
-      const cat = await prisma.categoria.findUnique({ where: { id: categoria_id } });
+      const cat = await prisma.categoria.findFirst({ where: { id: categoria_id, negocioId: ctx.negocioId } });
       if (cat) {
         legacyCategoria = cat.nombre;
       }
@@ -66,6 +76,7 @@ export async function POST(req: NextRequest) {
 
     const servicio = await prisma.servicio.create({
       data: {
+        negocioId: ctx.negocioId,
         nombre,
         descripcion: descripcion || null,
         duracion,
@@ -76,19 +87,20 @@ export async function POST(req: NextRequest) {
 
     const { logAudit, getClientIp } = await import('@/lib/audit/audit-logger');
     await logAudit({
+      negocioId: ctx.negocioId,
       action: 'SERVICE_CREATED',
       module: 'SERVICIOS',
       status: 'SUCCESS',
-      userId: userId || undefined,
-      userRole: userRole || undefined,
-      userEmail,
+      userId: ctx.userId,
+      userRole: ctx.userRole,
+      userEmail: ctx.userEmail,
       entityType: 'Servicio',
       entityId: servicio.id,
       entityName: servicio.nombre,
       description: `Servicio ${servicio.nombre} creado exitosamente.`,
       afterData: servicio,
       ipAddress: getClientIp(req.headers),
-      userAgent: req.headers.get('user-agent') || undefined
+      userAgent: req.headers.get('user-agent') || undefined,
     });
 
     return NextResponse.json({ servicio, mensaje: 'Servicio creado exitosamente' }, { status: 201 });
